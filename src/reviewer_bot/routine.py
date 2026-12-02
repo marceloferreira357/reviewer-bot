@@ -68,6 +68,7 @@ def prepare_task(bot, url: str, project: Path) -> dict | None:
         return None
     pr = prep["pr"]
     path = workspace.open_worktree(cfg, cfg.gh_bin, pr.repo, pr.number, pr.head_sha, pr.base_ref)
+    bot.write_context(prep, path)
     task_id = f"{pr.repo.replace('/', '__')}-pr{pr.number}-{secrets.token_hex(3)}"
     tdir = tasks_dir(cfg) / task_id
     tdir.mkdir(parents=True, exist_ok=True)

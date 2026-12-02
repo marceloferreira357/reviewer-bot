@@ -185,15 +185,16 @@ state, time, steps, what it's doing right now, then what it found.
 | `code-review` | always | correctness bugs (Claude Code's own review skill) |
 | `security-review` | auth, permissions, SQL, secrets, webhooks… change | security issues |
 | *yours* | as you configure | e.g. your team's house rules, as a private plugin ([guide](docs/PLUGINS.md)) |
-| `engineering` | code changes (first review) | compatibility, error handling, idempotency, data safety, N+1 queries, observability |
-| `test-gaps` | code changes (first review) | behaviour no test would catch |
+| `specialists` | PRs under 200 lines (first review) | all the lenses below in one Sonnet pass, instead of 5–8 agents |
+| `engineering` | code changes, 200+ lines (first review) | compatibility, error handling, idempotency, data safety, N+1 queries, observability |
+| `test-gaps` | code changes, 200+ lines (first review) | behaviour no test would catch |
 | `run-tests` | a test plan exists | runs the planned suites and reports one result per suite |
-| `regression-check` | code changes | callers outside the diff that the change breaks |
-| `performance` | code changes (first review) | N+1s, quadratic work, unbounded reads, missing indexes, memory growth |
-| `accessibility` | UI files change | WCAG: labels, keyboard access, focus, contrast, ARIA |
-| `api-contract` | routes, schemas, events change | breaking changes for API consumers, versioning |
-| `dependencies` | manifests or lockfiles change | new or upgraded packages: need, licence, risk, pinning, lockfile drift |
-| `docs-drift` | code changes (first review) | README, docs, comments and examples the change made wrong |
+| `regression-check` | code changes, 200+ lines | callers outside the diff that the change breaks |
+| `performance` | code changes, 200+ lines (first review) | N+1s, quadratic work, unbounded reads, missing indexes, memory growth |
+| `accessibility` | UI files change, 200+ lines | WCAG: labels, keyboard access, focus, contrast, ARIA |
+| `api-contract` | routes, schemas, events change, 200+ lines | breaking changes for API consumers, versioning |
+| `dependencies` | manifests or lockfiles change, 200+ lines | new or upgraded packages: need, licence, risk, pinning, lockfile drift |
+| `docs-drift` | code changes, 200+ lines (first review) | README, docs, comments and examples the change made wrong |
 
 Agents that don't apply to a PR never start. Each agent keeps its file reads,
 grep output and test logs in its own context; the orchestrator only reads
@@ -395,9 +396,10 @@ How a review stays cheap without getting worse:
   `security-review`) run on your default model. The specialist agents run on
   Sonnet (`model: sonnet` in their `SKILL.md`), and the orchestrator re-checks
   every important finding they report before it counts.
-- **Agents sized to the PR.** `performance` waits for 150 changed lines and
-  `docs-drift` for 100 (`min_changed_lines`); below that, `code-review` and
-  `engineering` cover them.
+- **Agents sized to the PR.** Every agent pays to load its own context, so a
+  PR under 200 changed lines gets one combined `specialists` agent (all eight
+  lenses in one pass) instead of eight separate ones. From 200 lines, each
+  specialist runs on its own (`min_changed_lines` / `max_changed_lines`).
 - **Lean sessions.** Your personal Claude settings, hooks, plugins, MCP servers
   and auto-memory stay out of review sessions; each agent would pay for them.
 - **Per-model spend** is stored with every review, so you can see where it went.

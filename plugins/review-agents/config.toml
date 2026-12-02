@@ -1,10 +1,25 @@
 # The review agents this plugin adds (appended to config.toml's [[skills]]).
 # Disable the whole set with [plugins] disabled = ["review-agents"].
 
+# Cost tiers. Every agent pays to load its own context, so a small PR gets one
+# combined `specialists` agent (below 200 changed lines) and a bigger PR gets
+# the separate specialists below (from 200). Move both numbers together.
+[[skills]]
+name = "review-agents:specialists"
+max_changed_lines = 199
+args = "context={context_file} {target}"
+paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.go", "**/*.rb", "**/*.java", "**/*.kt",
+         "**/*.sql", "**/*.graphql", "**/*.gql", "**/*.proto", "**/*.vue", "**/*.svelte", "**/*.html", "**/*.css",
+         "**/*.scss", "**/package.json", "**/pyproject.toml", "**/requirements*.txt", "**/go.mod", "**/Cargo.toml",
+         "**/Gemfile", "**/pom.xml", "**/build.gradle*", "**/composer.json", "**/*.lock", "**/package-lock.json",
+         "**/pnpm-lock.yaml"]
+on_re_review = false
+
 # Behaviour changes no test would catch. First review only.
 [[skills]]
 name = "review-agents:test-gaps"
-args = "{target}"
+min_changed_lines = 200
+args = "context={context_file} {target}"
 paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py"]
 on_re_review = false
 
@@ -12,37 +27,39 @@ on_re_review = false
 # this PR (the plan is a file, see testplan.py).
 [[skills]]
 name = "review-agents:run-tests"
-args = "{plan_file}"
+args = "{plan_file} {context_file}"
 only_with_test_plan = true
 required = true
 
 # Callers outside the diff that the change breaks.
 [[skills]]
 name = "review-agents:regression-check"
-args = "{target}"
+min_changed_lines = 200
+args = "context={context_file} {target}"
 paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.sql", "**/*.graphql"]
 
 # Engineering practices (compatibility, error handling, idempotency, data
 # safety, N+1, observability). First review only.
 [[skills]]
 name = "review-agents:engineering"
-args = "{target}"
+min_changed_lines = 200
+args = "context={context_file} {target}"
 paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.sql"]
 on_re_review = false
 
 # Performance regressions: N+1, quadratic work, unbounded reads, missing indexes.
-# First review only, and only from 150 changed lines: below that, code-review
-# and engineering (which also checks N+1) cover it.
+# First review only.
 [[skills]]
 name = "review-agents:performance"
-min_changed_lines = 150
-args = "{target}"
+min_changed_lines = 200
+args = "context={context_file} {target}"
 paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.go", "**/*.rb", "**/*.java", "**/*.kt", "**/*.sql"]
 on_re_review = false
 
 # WCAG accessibility, only when UI files change. First review only.
 [[skills]]
 name = "review-agents:accessibility"
+min_changed_lines = 200
 args = "{target}"
 paths = ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html", "**/*.css", "**/*.scss"]
 on_re_review = false
@@ -50,7 +67,8 @@ on_re_review = false
 # Breaking changes for API consumers, only when contracts change.
 [[skills]]
 name = "review-agents:api-contract"
-args = "{target}"
+min_changed_lines = 200
+args = "context={context_file} {target}"
 paths = ["**/*controller*", "**/*resolver*", "**/routes/**", "**/*router*", "**/*.graphql", "**/*.gql",
          "**/openapi*", "**/swagger*", "**/*.proto", "**/*event*", "**/*webhook*", "**/sdk/**", "**/public/**"]
 on_re_review = false
@@ -58,15 +76,16 @@ on_re_review = false
 # Dependency changes, only when manifests or lockfiles change.
 [[skills]]
 name = "review-agents:dependencies"
+min_changed_lines = 200
 args = "{target}"
 paths = ["**/package.json", "**/pyproject.toml", "**/requirements*.txt", "**/go.mod", "**/Cargo.toml", "**/Gemfile",
          "**/pom.xml", "**/build.gradle*", "**/composer.json", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml"]
 on_re_review = false
 
-# Documentation the change made wrong. First review only, from 100 changed lines.
+# Documentation the change made wrong. First review only.
 [[skills]]
 name = "review-agents:docs-drift"
-min_changed_lines = 100
-args = "{target}"
+min_changed_lines = 200
+args = "context={context_file} {target}"
 paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.go", "**/*.rb", "**/*.toml", "**/*.yml", "**/*.yaml"]
 on_re_review = false

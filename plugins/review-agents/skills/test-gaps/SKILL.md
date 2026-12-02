@@ -10,6 +10,8 @@ model: sonnet
 
 Args: the diff to review, as git arguments: a range, optionally with pathspecs (for example `origin/develop...HEAD -- . ':(exclude,glob)**/package-lock.json'`).
 
+If the args start with `context=<path>`, that file is the bot's own groundwork, found with `git grep` before you started: the names this PR changes with their uses outside the diff, and the existing specs for each changed file. Read it first (`cat <path>`), then pass only the rest of the args to `git diff`. Search further only for what it doesn't cover.
+
 1. Get the diff by itself, with no pipes: `git diff <args>`, passing the args exactly as given. If the diff is very large, read it file by file (`git diff <range> -- <path>`) instead of all at once. The working directory is a checkout of the PR head.
 2. List the behaviour changes, meaning the places where output, writes, side effects or error handling now differ. Ignore renames, formatting, comments, types-only edits, logging and copy changes.
 3. For each behaviour change, look for a test that would fail if the change were reverted or broken. Check the tests added in this diff first, then the existing specs next to the changed file (grep for the function, endpoint or component name). A test that only renders a component or only calls the function without asserting the new behaviour doesn't count.

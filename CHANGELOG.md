@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+Cheaper small PRs, and more of the work done in Python.
+
+- **Small-PR tier.** Under 200 changed lines, one combined Sonnet `specialists` agent covers every specialist lens (engineering, callers, test gaps, performance, API contracts, docs, dependencies, accessibility) in one pass, instead of 5–8 separate agents that each pay to load their own context. From 200 lines the separate specialists run as before. New `[[skills]] max_changed_lines`.
+- **Python does the groundwork** (`reviewcontext.py`). Before the agents start, the bot finds with `git grep` the names the PR changes and where they're used outside the diff, plus the existing specs for each changed file, and writes them to a context file. Specialists and the test runner read it instead of searching (`{context_file}` in skill args). It takes about 0.1 s and costs no tokens.
+- Measured on one real 168-line PR, same commit: $1.36 (0.8.0) → $1.12 (tier) → **$0.92** (tier + groundwork). Every run approved with only nits; the recurring findings were found each time.
+
 ## 0.8.0
 
 Cheaper reviews, same review quality.

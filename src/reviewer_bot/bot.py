@@ -21,8 +21,9 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
-from . import ci, claude_runner, compat, decide, diffutil, notify, plugins, testplan, workspace
+from . import ci, claude_runner, compat, decide, diffutil, notify, plugins, reviewcontext, testplan, workspace
 from .config import Config, SkillConfig
 from .db import DB
 from .github import GhError, GitHub, diff_too_large
@@ -110,6 +111,10 @@ def _in(repo: str, names: list[str]) -> bool:
     return repo in names or repo.split("/")[-1] in names
 
 
+def _fits_size(s: SkillConfig, lines: int) -> bool:
+    return lines >= s.min_changed_lines and not (s.max_changed_lines and lines > s.max_changed_lines)
+
+
 def select_skills(
     skills: list[SkillConfig],
     repo: str,
@@ -129,7 +134,7 @@ def select_skills(
             continue
         if s.repos and not _in(repo, s.repos):
             continue
-        if changed_lines is not None and changed_lines < s.min_changed_lines and not s.required:
+        if changed_lines is not None and not s.required and not _fits_size(s, changed_lines):
             continue
         if s.paths and not any(_matches(f, p) for f in changed for p in s.paths):
             continue
@@ -443,6 +448,7 @@ class Bot:
             url, pr.title, pr.head_sha, prep["meta"]["kind"], [s.name for s in skills], prep["plan_kinds"]
         )
         with self.checkout(self.cfg, self.cfg.gh_bin, pr.repo, pr.number, pr.head_sha, pr.base_ref) as path:
+            self.write_context(prep, path)
             result = self.runner(
                 self.claude_for(prep["size"]),
                 prep["prompt"],
@@ -454,6 +460,12 @@ class Bot:
             cost=result.cost_usd, duration=result.duration_s, session=result.session_id, models=result.models
         )
         self._complete(row, prep, result.output)
+
+    @staticmethod
+    def write_context(prep: dict, checkout: Path) -> None:
+        """Python's share of the review: callers and specs, found with git grep."""
+        target, changed, ignore = prep["context"]
+        reviewcontext.write(target, checkout, prep["diff"], changed, ignore)
 
     def _prepare(self, row, force: bool = False) -> dict | None:
         """Everything before the agents run: free, deterministic, no Claude.
@@ -521,6 +533,7 @@ class Bot:
         # The run-tests agent reads its plan from a file outside the checkout.
         plan_file = self.cfg.data_dir / "plans" / f"{pr.repo.replace('/', '__')}-pr{pr.number}.json"
         plan_file.parent.mkdir(parents=True, exist_ok=True)
+        context_file = plan_file.with_suffix(".context.md")
         plan_file.write_text(
             json.dumps(testplan.plan_document(plan, self.cfg.tests, repo_cfg.test_commands, pr.base_ref, target)),
             encoding="utf-8",
@@ -532,6 +545,8 @@ class Bot:
             "number": pr.number,
             "target": target,
             "plan_file": plan_file.as_posix(),
+            # Facts Python finds in the checkout before the agents start (reviewcontext.py).
+            "context_file": context_file.as_posix(),
         }
         skill_calls = [(s.name, s.args.format(**fmt)) for s in skills]
         if mode == "off":
@@ -574,6 +589,7 @@ class Bot:
             "ctx": ctx,
             "mode": mode,
             "plan_kinds": list(plan.kinds),
+            "context": (context_file, changed, ignore),
             "meta": {
                 "kind": kind,
                 "cost": None,

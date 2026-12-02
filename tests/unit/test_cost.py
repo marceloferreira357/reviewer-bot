@@ -5,6 +5,7 @@ import re
 import unittest
 from pathlib import Path
 
+from reviewer_bot import config
 from reviewer_bot.bot import select_skills
 from reviewer_bot.claude_runner import build_command, model_costs, session_env
 from reviewer_bot.config import ClaudeConfig, SkillConfig
@@ -31,6 +32,40 @@ class MinChangedLinesTest(unittest.TestCase):
 
     def test_unknown_size_never_gates(self):
         self.assertEqual(self.names(None), ["code-review", "perf", "always"])
+
+
+class TierTest(unittest.TestCase):
+    """Small PRs get one combined specialist agent; bigger ones get the full set."""
+
+    def names(self, lines, files=("src/orders/service.ts",), re_review=False):
+        cfg = config.load(use_local=False)
+        chosen = select_skills(cfg.skills, "a/b", list(files), re_review, changed_lines=lines)
+        return {s.name.split(":")[-1] for s in chosen}
+
+    SEPARATE = {"engineering", "regression-check", "test-gaps", "performance", "docs-drift"}
+
+    def test_small_pr_gets_one_specialist_agent(self):
+        got = self.names(120)
+        self.assertIn("specialists", got)
+        self.assertIn("code-review", got)
+        self.assertFalse(self.SEPARATE & got)
+
+    def test_big_pr_gets_the_separate_specialists(self):
+        got = self.names(200)
+        self.assertNotIn("specialists", got)
+        self.assertLessEqual(self.SEPARATE, got)
+
+    def test_tiers_meet_without_a_gap(self):
+        for lines in (1, 199, 200, 5000):
+            got = self.names(lines)
+            self.assertTrue("specialists" in got or got >= self.SEPARATE, lines)
+
+    def test_docs_only_pr_runs_neither(self):
+        self.assertFalse(({"specialists"} | self.SEPARATE) & self.names(30, files=["README.md"]))
+
+    def test_max_changed_lines_never_drops_a_required_skill(self):
+        skills = [SkillConfig("code-review", required=True, max_changed_lines=10)]
+        self.assertEqual(len(select_skills(skills, "o/a", ["a.ts"], False, changed_lines=999)), 1)
 
 
 class SessionTest(unittest.TestCase):

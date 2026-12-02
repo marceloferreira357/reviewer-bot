@@ -10,6 +10,8 @@ model: sonnet
 
 Args: the diff to review, as git arguments (a range, optionally with pathspecs). The working directory is a checkout of the PR head.
 
+If the args start with `context=<path>`, that file is the bot's own groundwork, found with `git grep` before you started: the names this PR changes with their uses outside the diff, and the existing specs for each changed file. Read it first (`cat <path>`), then pass only the rest of the args to `git diff`. Search further only for what it doesn't cover.
+
 1. Get the diff by itself: `git diff <args>`.
 2. List every contract that **other systems or clients** depend on and that this PR changes: HTTP routes (path, method, params, request and response bodies, status codes, error shapes), GraphQL schema, OpenAPI or proto files, published events and webhooks, public SDK or library exports, CLI flags, config keys.
 3. For each change, decide whether existing consumers break:

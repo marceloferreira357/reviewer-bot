@@ -151,7 +151,7 @@ def test_routine_next_and_submit(world, capsys):
     assert cli.main([*base, "routine", "next"]) == 0
     task = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     prompt = Path(task["prompt_file"]).read_text()
-    assert "ROUTINE MODE" in prompt and "review-agents:engineering:" in prompt and "SKILL.md" in prompt
+    assert "ROUTINE MODE" in prompt and "review-agents:specialists:" in prompt and "SKILL.md" in prompt
     tdir = world.data / "routine" / task["task"]
     meta = json.loads((tdir / "task.json").read_text())
     assert (world.data / "worktrees").exists() and meta["worktree"]

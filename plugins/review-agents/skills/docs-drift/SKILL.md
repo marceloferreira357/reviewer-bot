@@ -10,6 +10,8 @@ model: sonnet
 
 Args: the diff to review, as git arguments (a range, optionally with pathspecs). The working directory is a checkout of the PR head.
 
+If the args start with `context=<path>`, that file is the bot's own groundwork, found with `git grep` before you started: the names this PR changes with their uses outside the diff, and the existing specs for each changed file. Read it first (`cat <path>`), then pass only the rest of the args to `git diff`. Search further only for what it doesn't cover.
+
 1. Get the diff by itself: `git diff <args>`. List what changed in behaviour: renamed or removed functions, flags, config keys, endpoints, env vars, CLI commands, defaults.
 2. Grep the repo for each one (`git grep -n <name>`) in README files, `docs/`, comments and docstrings near the change, example and sample config files, and the changelog. Report text that now describes the old behaviour.
 3. For a user-facing addition (a new command, flag, config key or endpoint), check that it's documented where similar ones are. Only report this if the project clearly documents its peers.

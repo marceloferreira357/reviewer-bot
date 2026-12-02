@@ -10,13 +10,14 @@ src/reviewer_bot/
   claude_runner.py  one headless `claude -p` session per review: prompt, JSON schema, stream-json feed
   decide.py         verdict rules and the GitHub review payload (pure)
   diffutil.py       commentable lines, content hash, changed files, size (pure)
+  reviewcontext.py  Python's groundwork in the checkout: changed names → uses outside the diff, files → specs
   workspace.py      the detached git worktree for a PR, node_modules links, per-clone locking
   github.py         a thin wrapper over the `gh` CLI
   db.py             SQLite: tables `prs` and `reviews`, thread-safe
   config.py         typed, validated, layered TOML config
   compat.py         everything that differs between macOS, Linux and Windows
   doctor.py         setup checks and `init`
-plugins/review-agents/    plugin: engineering, test-gaps, run-tests and regression-check agents
+plugins/review-agents/    plugin: the specialist agents (one combined `specialists` agent for small PRs) and run-tests
 plugins/team-extras/      example plugin (off): every hook
 tests/unit/              pure logic, fakes in-process
 tests/integration/       real git, SQLite, subprocesses and TUI; fake gh/claude executables
@@ -37,11 +38,13 @@ run_reviews()  up to max_parallel_reviews threads, daily budget re-checked befor
 ```
 gh pr diff (or the clone's diff past GitHub's 406 limit) → size check (generated files + deletions excluded)
 testplan.plan_tests(changed or delta files)  → plan file (data/plans/…json)       [Python, free]
-select_skills(changed files, has_test_plan)  → the agents that apply              [Python, free]
+select_skills(changed files, size, has_test_plan) → the agents that apply         [Python, free]
 workspace.pr_checkout: git fetch pull/N/head + base; git worktree add --detach; link node_modules
+reviewcontext.write: git grep for callers of changed names + specs per file → data/plans/…context.md  [Python, free]
 claude_runner.run: ONE orchestrator session, --output-format stream-json --json-schema …
     launches in one message, all in parallel (Skill tool, forked agents):
-      code-review · security-review? · house-rules · engineering? · test-gaps? · run-tests? · regression-check?
+      code-review · security-review? · house-rules · run-tests?
+      + under 200 lines: specialists (Sonnet)   from 200: engineering · regression-check · test-gaps · … (Sonnet)
     AgentTracker maps each agent's stream events (by tool-use id) → the live "Agents" view
     merges findings; tests = run-tests' JSON → structured_output
 missing_required() → decide() → build_payload() → gh api POST …/reviews   (Python posts, never Claude)
@@ -57,6 +60,7 @@ test suites run while the other agents read code.
 - **Skills go through the Skill tool, never as a `/slash` prompt.** In `-p` mode, a slash-invoked forked skill runs but its final answer comes back as `(none)`. Called through the Skill tool, the findings return to the session as a tool result.
 - **The verdict is code** (`decide.py`). The model supplies findings and test results; Python turns them into APPROVE or REQUEST_CHANGES. A review is refused if a `required` skill didn't run.
 - **Claude can't write to GitHub.** `DISALLOWED` blocks `gh pr review/merge/comment/edit`, `gh api -X`, `git push` and `git commit`. Only `Bot._post` posts.
+- **Cost: models, tiers and groundwork.** Every agent pays to load its own context (system prompt, tools, CLAUDE.md), so the agent count matters as much as what each one reads. Specialists run on Sonnet and the Opus orchestrator re-checks their important findings. Small PRs get one combined `specialists` agent. Anything `git grep` can answer (callers outside the diff, which specs cover a file) is found in Python and handed to the agents as a file, so they don't spend turns searching.
 - **Tokens are spent only on change.** Polling is `gh`. A rebase or a base-branch merge keeps the content hash. Skills are chosen in Python. Re-reviews run at lower effort and focus on the delta plus previous findings. MCP servers are off. There are caps per review, per day and per check.
 - **Inline comments can't make GitHub reject a review.** Only lines visible in the diff (`commentable_lines`) get inline comments; the rest go in the body. If GitHub still returns 422, the review is re-posted with everything in the body.
 - **The user's checkout is never touched.** Reviews run in a detached worktree. `node_modules` is a symlink (a junction on Windows), and it's unlinked *before* the worktree is deleted, so a delete can never recurse into the real one. Git operations on a shared clone are serialized.

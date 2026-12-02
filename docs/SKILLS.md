@@ -25,13 +25,14 @@ nothing.
 | Key | |
 |---|---|
 | `name` | Skill name; plugin skills are `plugin:skill` |
-| `args` | Argument string; placeholders `{target}` (the PR as a local git range) `{url}` `{effort}` `{base_ref}` `{number}` `{plan_file}` |
+| `args` | Argument string; placeholders `{target}` (the PR as a local git range) `{url}` `{effort}` `{base_ref}` `{number}` `{plan_file}` `{context_file}` (callers and specs the bot found with git grep) |
 | `paths` | Globs over changed files (`**/` also matches the repo root). Empty means any change |
 | `repos` | Repo names; empty means every repo |
 | `on_re_review` | Also run when re-reviewing after a push |
 | `required` | The review is refused (not posted) if this agent didn't run |
 | `only_with_test_plan` | Only when the PR has a test plan (the test runner) |
 | `min_changed_lines` | Skip on PRs smaller than this (generated files excluded). Required skills always run |
+| `max_changed_lines` | Skip on PRs larger than this (`0` = no limit). Used by `specialists`, which stands in for the separate specialists on small PRs |
 | `enabled` | `false` switches it off |
 
 ## Output contract

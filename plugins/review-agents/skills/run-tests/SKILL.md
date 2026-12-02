@@ -8,7 +8,7 @@ model: sonnet
 
 # Run the planned tests
 
-Args: the path of a test-plan JSON file. The working directory is a checkout of the PR head, and `origin/<base_ref>` is fetched.
+Args: the path of a test-plan JSON file, then optionally the path of the bot's review-context file. That file lists the existing specs for each changed source file (found with `git grep` before you started): use it to choose specs instead of searching. The working directory is a checkout of the PR head, and `origin/<base_ref>` is fetched.
 
 Read the plan first: `cat <path>`. It has:
 - `kinds`: the suites to run. For each one: `reasons` (why it was planned), `changed_specs` (spec files the PR itself changed; always run these), and `command` (how this repo runs one spec of that kind; use it verbatim, replacing `{spec}`).

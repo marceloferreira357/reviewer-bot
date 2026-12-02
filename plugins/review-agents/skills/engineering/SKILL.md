@@ -10,6 +10,8 @@ model: sonnet
 
 Args: the diff to review, as git arguments: a range, optionally with pathspecs. The working directory is a checkout of the PR head, so read the surrounding code from disk.
 
+If the args start with `context=<path>`, that file is the bot's own groundwork, found with `git grep` before you started: the names this PR changes with their uses outside the diff, and the existing specs for each changed file. Read it first (`cat <path>`), then pass only the rest of the args to `git diff`. Search further only for what it doesn't cover.
+
 Get the diff by itself: `git diff <args>` (go file by file if it's very large). Check the changed code against the practices below. Only check those that apply to what this PR touches, and report only concrete problems in code this PR adds or changes. Another agent already looks for plain logic bugs; don't repeat that.
 
 ## Practices

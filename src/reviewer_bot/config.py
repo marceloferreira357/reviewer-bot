@@ -258,10 +258,14 @@ class SkillConfig:
     required: bool = False
     enabled: bool = True
     # Only when the PR has a test plan (the run-tests agent); args may use {plan_file}.
+    # Any skill's args may use {context_file}: callers and specs Python found (reviewcontext.py).
     only_with_test_plan: bool = False
     # Skip on PRs with fewer changed lines (generated files excluded). Each agent
     # costs its own context, so narrow specialists wait for PRs big enough to need them.
     min_changed_lines: int = 0
+    # Skip on PRs with more changed lines than this (0 = no limit), for an agent
+    # that stands in for several on small PRs.
+    max_changed_lines: int = 0
 
 
 DEFAULT_SKILLS = [SkillConfig(name="code-review", args="{effort} {target}", required=True)]
@@ -446,7 +450,7 @@ def validate(cfg: Config) -> None:
     need(len(names) == len(set(names)), "duplicate [[skills]] names")
     for sk in cfg.skills:
         try:
-            sk.args.format(url="u", effort="e", base_ref="b", number=1, target="t", plan_file="p")
+            sk.args.format(url="u", effort="e", base_ref="b", number=1, target="t", plan_file="p", context_file="c")
         except (KeyError, IndexError) as e:
             raise ConfigError(f"skill {sk.name}: unknown placeholder {e} in args") from e
 
