@@ -14,6 +14,7 @@ and approves or requests changes from your account. When the author pushes fixes
 ![Claude Code agents](https://img.shields.io/badge/Claude%20Code-parallel%20agents-D97757?style=flat-square)
 ![Plugins](https://img.shields.io/badge/plugins-hooks%20%C2%B7%20agents%20%C2%B7%20keys-D97757?style=flat-square)
 ![Tests](https://img.shields.io/badge/tests-unit%20%C2%B7%20integration%20%C2%B7%20live-5FAF73?style=flat-square)
+![License: MIT](https://img.shields.io/badge/license-MIT-D97757?style=flat-square)
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Agents](#agents) · [Keys](#keyboard) · [Make it yours](#make-it-yours) · [Docs](#docs)
 
@@ -382,6 +383,7 @@ The top bar shows today's spend and the total; `status` prints it too.
 | [Architecture](docs/ARCHITECTURE.md) | how it works and why |
 | [Contributing](CONTRIBUTING.md) | dev setup, checks, conventions |
 | [Changelog](CHANGELOG.md) | what changed |
+| [License](LICENSE) | MIT |
 
 <div align="center">
 <br>

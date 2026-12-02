@@ -3,6 +3,8 @@ name = "reviewer-bot"
 version = "0.5.0"
 description = "A terminal app that reviews the GitHub PRs requesting your review with Claude Code, runs the tests, and approves or requests changes for you."
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["rich>=13.7", "textual>=1.0"]
 
 [project.scripts]
