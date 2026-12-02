@@ -112,12 +112,13 @@ signature = "_Automated review by reviewer-bot (Claude Code)._"
 embed_state = true
 
 [budget]
-# Hard cap per review session (claude --max-budget-usd). 0 = none.
-max_usd_per_review = 5.0
-# PRs with more lines to review than this are "large": they get the bigger cap
-# and timeout, so a big review isn't cut off half-way. Small PRs stay cheap.
+# Cap per review session (claude --max-budget-usd). 0 = unlimited (∞): a
+# review is never cut off half-way. Set a number to cap it.
+max_usd_per_review = 0
+# PRs with more lines to review than this are "large": they get their own cap
+# (if any) and a longer timeout.
 large_pr_lines = 3000
-max_usd_per_large_review = 15.0
+max_usd_per_large_review = 0   # 0 = unlimited (∞)
 large_pr_timeout_minutes = 120
 # No new reviews start once today's spend reaches this. 0 = unlimited, shown as ∞.
 max_usd_per_day = 0      # 0 = unlimited (∞)

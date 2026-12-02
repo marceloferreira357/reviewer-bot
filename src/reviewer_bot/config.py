@@ -140,12 +140,12 @@ class PostingConfig:
 
 @dataclass
 class BudgetConfig:
-    # Hard cap per Claude session (claude --max-budget-usd). 0 = none.
-    max_usd_per_review: float = 5.0
+    # Cap per Claude session (claude --max-budget-usd). 0 = unlimited (∞).
+    max_usd_per_review: float = 0.0
     # A PR with more lines to review than this is "large": it gets the larger
     # budget and timeout below, so a big review isn't cut off half-way.
     large_pr_lines: int = 3000
-    max_usd_per_large_review: float = 15.0
+    max_usd_per_large_review: float = 0.0
     large_pr_timeout_minutes: float = 120
     # No new reviews start once today's spend reaches this. 0 = unlimited (∞).
     max_usd_per_day: float = 0.0

@@ -104,10 +104,10 @@ the stored review is posted as-is, without re-running Claude.
 
 | Key | Default | |
 |---|---|---|
-| `max_usd_per_review` | `5.0` | Hard cap per Claude session (`--max-budget-usd`). `0` = none |
+| `max_usd_per_review` | `0` (∞) | Cap per Claude session (`--max-budget-usd`). `0` = unlimited: a review is never cut off half-way |
 | `max_usd_per_day` | `0` (∞) | No new reviews start after this today. `0` = unlimited, shown as `∞` |
 | `large_pr_lines` | `3000` | Above this many lines to review, a PR is "large" |
-| `max_usd_per_large_review` | `15.0` | Per-review cap for large PRs |
+| `max_usd_per_large_review` | `0` (∞) | Cap for large PRs. `0` = unlimited |
 | `large_pr_timeout_minutes` | `120` | Timeout for large PRs |
 | `max_attempts` | `3` | Errors in a row before a PR is parked as *failed* |
 

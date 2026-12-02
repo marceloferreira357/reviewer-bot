@@ -82,3 +82,14 @@ def test_team_config_defaults():
     cfg = config.load(use_local=False)
     assert cfg.filters.sources == ["direct", "assigned"]
     assert cfg.repos == {}  # company repo settings belong in a private plugin
+
+
+def test_reviews_are_never_capped_by_default(tmp_path):
+    from reviewer_bot.claude_runner import build_command
+
+    cfg = load(tmp_path, "")
+    assert cfg.budget.max_usd_per_review == 0 and cfg.budget.max_usd_per_large_review == 0
+    assert "--max-budget-usd" not in build_command(cfg.claude, "p")
+    capped = load(tmp_path, "[budget]\nmax_usd_per_review = 7\n")
+    cmd = build_command(capped.claude, "p")
+    assert float(cmd[cmd.index("--max-budget-usd") + 1]) == 7

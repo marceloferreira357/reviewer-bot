@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1
+
+- **No per-review cap by default:** `max_usd_per_review` and `max_usd_per_large_review` default to `0` (unlimited, ∞). A capped review stopped half-way with `error_max_budget_usd` and was retried, paying twice. Set a number to cap it again.
+
 ## 0.6.0
 
 Based on feedback from a teammate: let CI do the testing, and let it run without a laptop.

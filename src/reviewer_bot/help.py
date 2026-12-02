@@ -171,7 +171,7 @@ PRs) · `re_review_after_approval`.
 
 ## [budget]
 
-`max_usd_per_review` (hard cap per Claude session; large PRs get `max_usd_per_large_review`) · `max_usd_per_day` (0 = unlimited ∞; otherwise no new
+`max_usd_per_review` (cap per Claude session; 0 = unlimited ∞, the default; large PRs use `max_usd_per_large_review`) · `max_usd_per_day` (0 = unlimited ∞; otherwise no new
 reviews after it) · `max_attempts` (errors before a PR is parked).
 
 ## [claude]
@@ -265,7 +265,8 @@ Run `gh auth status`. The bot uses your `gh` login for everything.
 
 **Claude errors**
 Run `claude` once by hand to check that you're logged in. Raise
-`[budget].max_usd_per_review` if a run stops with "budget exceeded".
+`[budget].max_usd_per_review` (or set it to 0, unlimited) if a run stops with "budget exceeded"
+(`error_max_budget_usd`).
 
 **Chat (`c`) opens a new window instead of taking over the terminal**
 That's the fallback on terminals that can't suspend the app (some Windows

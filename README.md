@@ -368,7 +368,7 @@ max_usd_per_day = 0                      # 0 = unlimited (∞)
 
 | Setting | Default |
 |---|---|
-| per review | $5 (`max_usd_per_review`); large PRs get $15 and 2 hours |
+| per review | **∞** (`max_usd_per_review = 0`): a review is never cut off half-way; set a number to cap it. Large PRs get 2 hours |
 | per day | **∞** (`max_usd_per_day = 0`); set a number to cap it |
 | per check | 3 reviews (`max_reviews_per_cycle`); the rest queue for the next check |
 
