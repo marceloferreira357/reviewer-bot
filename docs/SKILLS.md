@@ -14,6 +14,11 @@ nothing.
 | `review-agents:test-gaps` | `plugins/review-agents` | code files changed (first review only) |
 | `review-agents:run-tests` | `plugins/review-agents` | a test plan exists (required) |
 | `review-agents:regression-check` | `plugins/review-agents` | code files changed |
+| `review-agents:performance` | `plugins/review-agents` | code files changed (first review only) |
+| `review-agents:accessibility` | `plugins/review-agents` | UI files changed: `.tsx/.jsx/.vue/.svelte/.html/.css` (first review only) |
+| `review-agents:api-contract` | `plugins/review-agents` | routes, controllers, resolvers, GraphQL/OpenAPI/proto, events, SDKs (first review only) |
+| `review-agents:dependencies` | `plugins/review-agents` | manifests or lockfiles changed (first review only) |
+| `review-agents:docs-drift` | `plugins/review-agents` | code or config changed (first review only) |
 
 ## `[[skills]]` keys
 

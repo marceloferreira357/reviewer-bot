@@ -26,6 +26,9 @@ SEVERITY_RANK = {"nit": 0, "pre_existing": 0, "important": 1}
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
+THEME_NAMES = ("claude", "claude-light", "midnight", "paper", "high-contrast", "custom")
+
+
 class ConfigError(ValueError):
     pass
 
@@ -41,6 +44,11 @@ class ScheduleConfig:
     max_reviews_per_cycle: int = 3
     # Reviews running at the same time (each is one Claude session + tests).
     max_parallel_reviews: int = 1
+    # Which PRs are reviewed first when more are waiting than fit in a check:
+    # "oldest" (fair: first come, first served) or "newest".
+    order: str = "oldest"
+    # How long `z` (snooze) hides a PR from automatic reviews.
+    snooze_hours: float = 24
 
 
 SOURCES = ("direct", "assigned", "team")
@@ -133,6 +141,10 @@ class PostingConfig:
     # "nit" posts everything; "important" posts only blockers.
     min_comment_severity: str = "nit"
     signature: str = "_Automated review by reviewer-bot (Claude Code)._"
+    # Language the review is written in, e.g. "Portuguese". "" = English.
+    language: str = ""
+    # "neutral", "friendly" or "concise": how the summaries and comments sound.
+    tone: str = "neutral"
     # Hide what was reviewed (commit, diff fingerprint, findings) in each posted
     # review, so a fresh machine or a cloud routine knows where it left off.
     embed_state: bool = True
@@ -179,6 +191,19 @@ class VerdictConfig:
 class PromptConfig:
     # Added to every review's orchestrator prompt: team-wide review guidance.
     extra_instructions: str = ""
+
+
+@dataclass
+class NotifyConfig:
+    # Name of the ENVIRONMENT VARIABLE holding a webhook URL (Slack, Teams,
+    # Discord, or anything accepting JSON). The URL itself is a secret: it never
+    # goes in a config file. "" = off.
+    webhook_url_env: str = ""
+    # "slack" sends {"text": …} (also understood by Teams/Discord/Mattermost
+    # incoming webhooks); "json" sends the full event.
+    format: str = "slack"
+    # Which events to send: review_finished, review_failed, held_for_ci.
+    events: list[str] = field(default_factory=lambda: ["review_finished", "review_failed"])
 
 
 @dataclass
@@ -260,6 +285,9 @@ class Config:
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
     ui: UIConfig = field(default_factory=UIConfig)
     verdict: VerdictConfig = field(default_factory=VerdictConfig)
+    notify: NotifyConfig = field(default_factory=NotifyConfig)
+    # Set by load(): the profile in use ("" = default).
+    profile: str = ""
     prompt: PromptConfig = field(default_factory=PromptConfig)
     plugins_cfg: PluginsConfig = field(default_factory=PluginsConfig)
     # Remap keys: action name -> key, e.g. {check_now = "c", help = "f1"}.
@@ -374,7 +402,20 @@ def validate(cfg: Config) -> None:
         all(x in ("important", "pre_existing", "nit") for x in cfg.verdict.blocking_severities),
         "verdict.blocking_severities must be from important, pre_existing, nit",
     )
-    need(cfg.ui.theme in ("claude", "claude-light", "custom"), 'ui.theme must be "claude", "claude-light" or "custom"')
+    need(cfg.ui.theme in THEME_NAMES, f"ui.theme must be one of {THEME_NAMES}")
+    need(s.order in ("oldest", "newest"), 'schedule.order must be "oldest" or "newest"')
+    need(s.snooze_hours > 0, "schedule.snooze_hours must be > 0")
+    need(p.tone in ("neutral", "friendly", "concise"), 'posting.tone must be "neutral", "friendly" or "concise"')
+    n = cfg.notify
+    need(n.format in ("slack", "json"), 'notify.format must be "slack" or "json"')
+    need(
+        all(e in ("review_finished", "review_failed", "held_for_ci") for e in n.events),
+        "notify.events must be from review_finished, review_failed, held_for_ci",
+    )
+    need(
+        not n.webhook_url_env.startswith(("http://", "https://")),
+        "notify.webhook_url_env is the NAME of an environment variable, not the URL (keep secrets out of config)",
+    )
     color_keys = {
         "primary",
         "secondary",
@@ -417,11 +458,28 @@ def local_path(path: Path | None = None) -> Path:
     return (Path(path) if path else DEFAULT_CONFIG).with_name(LOCAL_NAME)
 
 
-def load(path: Path | None = None, use_local: bool = True) -> Config:
+def profile_path(path: Path | None, profile: str) -> Path:
+    return (Path(path) if path else DEFAULT_CONFIG).parent / "profiles" / f"{profile}.toml"
+
+
+def load(path: Path | None = None, use_local: bool = True, profile: str = "") -> Config:
+    """team config.toml < plugins < profiles/<profile>.toml < config.local.toml.
+
+    A profile is one team's or company's settings in a file (repos, agents,
+    verdict rules…) with its own data folder, so one install can serve several."""
+    import os
+
     from . import plugins as plugins_mod
 
     path = Path(path) if path else DEFAULT_CONFIG
+    profile = profile or os.environ.get("REVIEWER_BOT_PROFILE", "")
     team = _read(path)
+    if profile:
+        pfile = profile_path(path, profile)
+        if not pfile.exists():
+            raise ConfigError(f"profile {profile!r} not found: create {pfile}")
+        team = merge(team, _read(pfile))
+        team["data_dir"] = str(Path(team.get("data_dir", "data")) / profile)
     local = _read(local_path(path)) if use_local else {}
     base = path.parent
 
@@ -455,6 +513,7 @@ def load(path: Path | None = None, use_local: bool = True) -> Config:
         "ui": UIConfig,
         "verdict": VerdictConfig,
         "prompt": PromptConfig,
+        "notify": NotifyConfig,
     }
     built = {name: _build(cls, raw.pop(name, {}), name) for name, cls in sections.items()}
     built["claude"].max_budget_usd = built["budget"].max_usd_per_review
@@ -485,6 +544,7 @@ def load(path: Path | None = None, use_local: bool = True) -> Config:
         keys=keys,
         **built,
     )
+    cfg.profile = profile
     validate(cfg)
     for plugin in found:
         plugins_mod.load_hooks(plugin)

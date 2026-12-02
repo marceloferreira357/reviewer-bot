@@ -121,7 +121,7 @@ wheels = [
 
 [[package]]
 name = "reviewer-bot"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "rich" },

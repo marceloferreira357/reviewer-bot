@@ -1,6 +1,7 @@
 """The whole bot through its CLI, with real git, real SQLite, real
 subprocesses, and fake gh/claude executables."""
 
+import json
 import os
 import time
 
@@ -366,3 +367,44 @@ def test_post_publishes_one_held_review_and_refuses_after_a_push(world):
     world.push(8, "export const a = 88;\n")  # code moved on
     assert cli.main(["--config", str(world.config_path), "post", "app#8"]) == 1
     assert len(world.posted()) == 1
+
+
+def test_snooze_ignore_and_export(world, capsys):
+    base = ["--config", str(world.config_path)]
+    original = world.config_path.read_text()
+    # Track two PRs without reviewing them: both are "too large" for a moment.
+    world.config_path.write_text(original + "\n[filters]\nmax_changed_lines = 1\n")
+    world.open_pr(7, "x\ny\n")
+    world.open_pr(8, "p\nq\n")
+    once(world)
+    world.config_path.write_text(original)
+    assert cli.main([*base, "snooze", "app#7"]) == 0
+    assert cli.main([*base, "ignore", "app#8"]) == 0
+    once(world)
+    assert world.claude_calls() == []  # neither is reviewed
+
+    assert cli.main([*base, "snooze", "app#7", "--off"]) == 0
+    world.respond(7, {"output": review_output([BUG])})
+    once(world)
+    assert [c["url"] for c in world.claude_calls()] == [world.url(7)]  # awake: reviewed; 8 still ignored
+
+    capsys.readouterr()
+    assert cli.main([*base, "export", "--format", "json"]) == 0
+    [row] = json.loads(capsys.readouterr().out)
+    assert row["pr"] == 7 and row["verdict"] == "REQUEST_CHANGES" and row["blocking"] == 1
+    out_file = world.tmp / "reviews.csv"
+    assert cli.main([*base, "export", "-o", str(out_file)]) == 0
+    assert out_file.read_text().splitlines()[0].startswith("date,repo,pr,")
+
+
+def test_queue_order_newest_first(world):
+    text = world.config_path.read_text()
+    world.config_path.write_text(
+        text.replace("[schedule]\n", '[schedule]\nmax_reviews_per_cycle = 1\norder = "newest"\n', 1)
+    )
+    world.open_pr(1, "1\n")
+    world.open_pr(2, "2\n")
+    world.respond(1, {"output": review_output()})
+    world.respond(2, {"output": review_output()})
+    once(world)
+    assert [c["url"] for c in world.claude_calls()] == [world.url(2)]

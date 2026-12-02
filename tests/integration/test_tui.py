@@ -404,3 +404,74 @@ def test_plugin_actions_keymap_and_custom_theme(world, monkeypatch):
 
     run(scenario())
     assert copied == ["EXPORT 7"]
+
+
+def test_search_snooze_ignore_dashboard_palette_and_themes(world):
+    from reviewer_bot.tui import DashboardScreen, ReviewerCommands
+
+    world.open_pr(7, title="feat: checkout redesign", author="kai")
+    world.open_pr(8, "8\n", title="fix: invoice rounding", author="sam")
+    world.respond(7, {"output": review_output([BUG])})
+    world.respond(8, {"output": review_output()})
+    app = make_app(world)
+    seen = {}
+
+    async def scenario():
+        async with app.run_test(size=(150, 46)) as pilot:
+            await wait_for(pilot, lambda: not isinstance(app.screen, SplashScreen))
+            await wait_for(
+                pilot,
+                lambda: (
+                    all((r := app.db.get(world.url(n))) and r["status"] != "pending" for n in (7, 8))
+                    and not app.checking
+                ),
+                timeout=30,
+            )
+            table = app.query_one("#prs")
+            assert table.row_count == 2
+
+            # / search, as you type
+            await pilot.press("slash")
+            await pilot.press(*"invoice")
+            await pilot.pause(0.2)
+            seen["search"] = table.row_count
+            await pilot.press("escape")
+            seen["cleared"] = table.row_count
+
+            # z snooze and i ignore on the selected PR, shown in the status column
+            table.focus()
+            await pilot.press("z")
+            await pilot.pause(0.2)
+            url = app.selected_url()
+            seen["snoozed"] = str(table.get_cell(url, "status"))
+            await pilot.press("z")
+            await pilot.press("i")
+            await pilot.pause(0.2)
+            seen["ignored"] = str(table.get_cell(url, "status"))
+            await pilot.press("i")
+
+            # d dashboard renders and closes
+            await pilot.press("d")
+            await pilot.pause(1.2)
+            seen["dash"] = isinstance(app.screen, DashboardScreen)
+            seen["dash_text"] = str(app.screen.query_one("#dash").render())
+            await pilot.press("escape")
+
+            # themes cycle through all built-ins
+            names = set()
+            for _ in range(5):
+                await pilot.press("t")
+                names.add(app.theme)
+            seen["themes"] = names
+
+            # the command palette finds actions by name
+            provider = ReviewerCommands(app.screen, None)
+            hits = [h async for h in provider.search("snooze")]
+            seen["palette"] = [h.text for h in hits]
+
+    run(scenario())
+    assert seen["search"] == 1 and seen["cleared"] == 2
+    assert "snoozed" in seen["snoozed"] and "ignored" in seen["ignored"]
+    assert seen["dash"]
+    assert {"claude", "claude-light", "midnight", "paper", "high-contrast"} <= seen["themes"]
+    assert any("Snooze" in (t or "") for t in seen["palette"])

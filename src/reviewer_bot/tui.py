@@ -19,13 +19,14 @@ from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.binding import Binding
+from textual.command import DiscoveryHit, Hit, Hits, Provider
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.selection import Selection
 from textual.strip import Strip
 from textual.theme import Theme
-from textual.widgets import DataTable, Footer, Markdown, RichLog, Static, TabbedContent, TabPane
+from textual.widgets import DataTable, Footer, Input, Markdown, RichLog, Static, TabbedContent, TabPane
 
 from . import claude_runner, compat, effects, workspace
 from . import help as help_text
@@ -87,7 +88,51 @@ THEMES = [
         error="#C2412F",
         dark=False,
     ),
+    Theme(
+        name="midnight",
+        primary="#7AA2F7",
+        secondary="#BB9AF7",
+        accent="#7DCFFF",
+        foreground="#C0CAF5",
+        background="#16161E",
+        surface="#1A1B26",
+        panel="#24283B",
+        success="#9ECE6A",
+        warning="#E0AF68",
+        error="#F7768E",
+        dark=True,
+    ),
+    Theme(
+        name="paper",
+        primary="#2F5D8A",
+        secondary="#5B7DA3",
+        accent="#8A5A2F",
+        foreground="#2B2B2B",
+        background="#FBF8F1",
+        surface="#F3EEE2",
+        panel="#E9E2D0",
+        success="#3E7D3E",
+        warning="#A8741A",
+        error="#B03A2E",
+        dark=False,
+    ),
+    # Accessibility: maximum contrast, no subtle tints.
+    Theme(
+        name="high-contrast",
+        primary="#FFD400",
+        secondary="#00E5FF",
+        accent="#FFFFFF",
+        foreground="#FFFFFF",
+        background="#000000",
+        surface="#000000",
+        panel="#1A1A1A",
+        success="#00FF66",
+        warning="#FFD400",
+        error="#FF4D4D",
+        dark=True,
+    ),
 ]
+THEME_ORDER = ["claude", "claude-light", "midnight", "paper", "high-contrast"]
 
 STATUS = {
     "pending": ("◌", "pending", WARN),
@@ -98,6 +143,8 @@ STATUS = {
     "failed": ("⚠", "failed · press x", BAD),
     "skipped": ("⊘", "too large · press R", WARN),
     "awaiting_ci": ("⏳", "waiting for CI", CLAY_LIGHT),
+    "ignored": ("⊗", "ignored · i to watch", MUTED),
+    "snoozed": ("☾", "snoozed", MUTED),
     "dropped": ("–", "dropped", MUTED),
     "merged": ("⇢", "merged", MUTED),
     "closed": ("×", "closed", MUTED),
@@ -411,6 +458,93 @@ class HelpScreen(FadeModal):
         self.dismiss()
 
 
+class DashboardScreen(FadeModal):
+    """d: what the bot has done, with bars that grow in."""
+
+    BOX = "#dash-box"
+    BINDINGS = [Binding("escape,d,q", "close", "Close")]
+
+    def __init__(self, db: DB, animate: bool = True) -> None:
+        super().__init__()
+        self.data = db.dashboard()
+        self.frame = 0 if animate else 99
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dash-box"):
+            yield Static(Text.assemble(("✻ ", f"bold {CLAY}"), ("Stats", "bold"), ("   esc closes", MUTED)))
+            with VerticalScroll():
+                yield Static(id="dash")
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        self.draw()
+        if self.frame < 99:
+            self.set_interval(0.05, self.tick, repeat=16)
+
+    def tick(self) -> None:
+        self.frame += 1
+        self.draw()
+
+    @staticmethod
+    def bar(value: float, top: float, width: int, grow: float) -> str:
+        cells = (value / top * width * grow) if top else 0
+        full = int(cells)
+        part = "▏▎▍▌▋▊▉"[int((cells - full) * 7)] if cells - full >= 1 / 7 else ""
+        return "█" * full + part
+
+    def draw(self) -> None:
+        d = self.data
+        grow = min(1.0, self.frame / 15) if self.frame < 99 else 1.0
+        grow = 1 - (1 - grow) ** 3  # ease out
+        t = Text()
+
+        def heading(title: str) -> None:
+            t.append(f"\n{title}\n", style=f"bold {CLAY}")
+
+        n, cost = d["reviews"], d["cost"]
+        t.append("  ")
+        for value, label in (
+            (f"{n}", "reviews"),
+            (f"{d['approved']}", "approved"),
+            (f"{d['changes']}", "changes requested"),
+            (f"${cost:.2f}", "spent"),
+            (f"${(cost / n) if n else 0:.2f}", "per review"),
+            (f"{d['avg_minutes']:.1f}m", "avg time"),
+        ):
+            t.append(value, style=f"bold {CLAY}")
+            t.append(f" {label}    ", style=MUTED)
+        t.append("\n")
+
+        heading("Reviews, last 14 days")
+        top = max(d["per_day"].values() or [0]) or 1
+        for day, count in d["per_day"].items():
+            t.append(f"  {day[5:]}  ", style=MUTED)
+            t.append(self.bar(count, top, 40, grow), style=CLAY)
+            t.append(f" {count}\n" if count else "\n", style=MUTED)
+
+        heading("Verdicts")
+        total = (d["approved"] + d["changes"]) or 1
+        t.append("  ")
+        t.append(self.bar(d["approved"], total, 50, grow), style=OK)
+        t.append(self.bar(d["changes"], total, 50, grow), style=BAD)
+        t.append(f"  ✔ {d['approved']}  ✖ {d['changes']}\n", style=MUTED)
+
+        for title, rows, color, fmt in (
+            ("Cost by repo", d["cost_by_repo"], CLAY_LIGHT, "${:.2f}"),
+            ("Findings by agent", d["by_agent"], CLAY, "{:g}"),
+        ):
+            heading(title)
+            top = max((v for _, v in rows), default=0) or 1
+            for name, value in rows or [("—", 0)]:
+                t.append(f"  {name[:22]:<22} ", style=MUTED)
+                t.append(self.bar(value, top, 34, grow), style=color)
+                t.append(f" {fmt.format(value)}\n", style=MUTED)
+        self.query_one("#dash", Static).update(t)
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+
 class ConfirmScreen(FadeModal):
     BOX = "#confirm-box"
 
@@ -579,6 +713,11 @@ class ReviewerApp(App):
         Binding("a", "zoom_agents", "Agents", show=False, id="zoom_agents"),
         Binding("t", "toggle_theme", "Theme", show=False, id="toggle_theme"),
         Binding("T", "cycle_tests", "Tests", show=False, id="cycle_tests"),
+        Binding("slash", "search", "Search", show=False, id="search"),
+        Binding("escape", "escape", show=False, id="escape"),
+        Binding("z", "snooze", "Snooze", show=False, id="snooze"),
+        Binding("i", "ignore", "Ignore", show=False, id="ignore"),
+        Binding("d", "dashboard", "Dashboard", show=False, id="dashboard"),
         Binding("s", "settings", "Settings", show=False, id="settings"),
         Binding("j", "move(1)", show=False, id="move_down"),
         Binding("k", "move(-1)", show=False, id="move_up"),
@@ -596,6 +735,7 @@ class ReviewerApp(App):
         self.cfg, self.db, self.gh = cfg, db, gh
         self.bot = Bot(cfg, db, gh, reporter=TuiReporter(self))
         self.plugin_actions: list = []
+        self.query_text = ""
         self.login = "…"
         self.paused = False
         self.checking = False
@@ -622,6 +762,7 @@ class ReviewerApp(App):
         yield Static(id="stats")
         with Horizontal(id="body"):
             with Vertical(id="left"):
+                yield Input(placeholder="🔎 search PRs: repo, number, title, author…  (esc clears)", id="search")
                 yield DataTable(id="prs", cursor_type="row", zebra_stripes=True)
                 yield Static(id="running")
             with VerticalScroll(id="detail-scroll"):
@@ -860,16 +1001,33 @@ class ReviewerApp(App):
     # -------------------------------------------------------------- PR table
     def visible_rows(self):
         allowed = FILTERS[self.filter_i][1]
-        return [r for r in self.db.overview() if allowed is None or r["status"] in allowed]
+        q = self.query_text.lower().strip()
+        rows = []
+        for r in self.db.overview():
+            if allowed is not None and r["status"] not in allowed:
+                continue
+            hay = f"{r['repo']} #{r['number']} {r['title']} {r['author']}".lower()
+            if q and not all(word in hay for word in q.split()):
+                continue
+            rows.append(r)
+        return rows
+
+    def row_status(self, r) -> tuple[str, str, str]:
+        if r["url"] in self.active:
+            return STATUS["reviewing"]
+        if r["ignored"]:
+            return STATUS["ignored"]
+        if r["snoozed_until"] and r["snoozed_until"] > datetime.now().astimezone().isoformat(timespec="seconds"):
+            until = datetime.fromisoformat(r["snoozed_until"]).astimezone().strftime("%a %H:%M")
+            return ("☾", f"snoozed · {until}", MUTED)
+        return STATUS.get(r["status"], ("·", r["status"], MUTED))
 
     def refresh_prs(self) -> None:
         table = self.query_one("#prs", DataTable)
         selected = self.selected_url()
         table.clear()
         for r in self.visible_rows():
-            icon, label, color = STATUS.get(r["status"], ("·", r["status"], MUTED))
-            if r["url"] in self.active:
-                icon, label, color = STATUS["reviewing"]
+            icon, label, color = self.row_status(r)
             cost = r["cost"]
             table.add_row(
                 Text(icon, style=f"bold {color}"),
@@ -880,7 +1038,8 @@ class ReviewerApp(App):
                 Text(ago(r["updated_at"]), style=MUTED),
                 key=r["url"],
             )
-        table.border_subtitle = f"{table.row_count} shown · f filters"
+        q = f" · “{self.query_text}”" if self.query_text else ""
+        table.border_subtitle = f"{table.row_count} shown{q} · / search · f filters"
         self.fit_columns()
         if selected and selected in table.rows:
             table.move_cursor(row=table.get_row_index(selected))
@@ -937,9 +1096,21 @@ class ReviewerApp(App):
                 Text(""),
                 Text("Nothing here yet.", style="bold"),
                 Text(
-                    "PRs that request your review show up after a check.\n\n"
-                    "r  check GitHub now\nR  review a PR\nh  help",
+                    "PRs requested from you, or assigned to you, show up after a check.\n",
                     style=MUTED,
+                ),
+                Text.assemble(
+                    ("Getting started\n", f"bold {CLAY}"),
+                    ("  r ", "bold"),
+                    ("check GitHub now\n", MUTED),
+                    ("  m ", "bold"),
+                    ("dry run ↔ live\n", MUTED),
+                    ("  T ", "bold"),
+                    ("tests: local · ci · off\n", MUTED),
+                    ("  ctrl+p ", "bold"),
+                    ("every command, searchable\n", MUTED),
+                    ("  h ", "bold"),
+                    ("help", MUTED),
                 ),
             ]
             self.detail_plain = "\n".join(t.plain for t in parts)
@@ -1039,7 +1210,27 @@ class ReviewerApp(App):
             )
         if row["status"] == "failed":
             keys = "x retry · " + keys
-        parts += [Text(""), Text(keys, style=MUTED)]
+        history = [
+            h for h in self.db.reviews(row["id"]) if h["verdict"] in ("APPROVE", "REQUEST_CHANGES", "AWAITING_CI")
+        ]
+        if len(history) > 1 or (history and history[0]["kind"] == "restored"):
+            parts += [Text(""), Text(f"History ({len(history)})", style=f"bold {CLAY}")]
+            for h in reversed(history[-8:]):
+                icon = {"APPROVE": ("✔", OK), "REQUEST_CHANGES": ("✖", BAD)}.get(h["verdict"], ("⏳", CLAY_LIGHT))
+                kind = {"re_review": "re-review", "restored": "from GitHub"}.get(h["kind"], "review")
+                parts.append(
+                    Text.assemble(
+                        (f"  {icon[0]} ", f"bold {icon[1]}"),
+                        (f"{h['sha'][:7]}  ", ""),
+                        (f"{kind:<11}", MUTED),
+                        (f"{ago(h['created_at']):<10}", MUTED),
+                        (f"${h['cost_usd'] or 0:.2f}", MUTED),
+                        ("" if h["posted"] else "  dry run", WARN),
+                    )
+                )
+        if row["snoozed_until"] or row["ignored"]:
+            parts += [Text(""), Text("i: watch again" if row["ignored"] else "z: wake up now", style=MUTED)]
+        parts += [Text(""), Text(keys + " · z snooze · i ignore", style=MUTED)]
         self.detail_plain = "\n".join(t.plain for t in parts if isinstance(t, Text))
         detail.update(selectable(parts))
 
@@ -1402,6 +1593,66 @@ class ReviewerApp(App):
     def action_zoom_feed(self) -> None:
         self.screen.toggle_class("feed-zoom")
 
+    # ---------------------------------------------------------------- search
+    def action_search(self) -> None:
+        box = self.query_one("#search", Input)
+        box.add_class("visible")
+        box.focus()
+
+    @on(Input.Changed, "#search")
+    def _search_changed(self, event: Input.Changed) -> None:
+        self.query_text = event.value
+        self.refresh_prs()
+
+    @on(Input.Submitted, "#search")
+    def _search_done(self) -> None:
+        self.query_one("#prs", DataTable).focus()
+
+    def action_escape(self) -> None:
+        box = self.query_one("#search", Input)
+        if box.has_class("visible") or self.query_text:
+            box.value = ""
+            self.query_text = ""
+            box.remove_class("visible")
+            self.query_one("#prs", DataTable).focus()
+            self.refresh_prs()
+        elif self.screen.has_class("feed-zoom") or self.screen.has_class("agents-zoom"):
+            self.screen.remove_class("feed-zoom", "agents-zoom")
+
+    # ------------------------------------------------------- snooze / ignore
+    def action_snooze(self) -> None:
+        from datetime import UTC, timedelta
+
+        url = self.selected_url()
+        row = self.db.get(url) if url else None
+        if not row:
+            return
+        now = datetime.now(UTC)
+        if row["snoozed_until"] and row["snoozed_until"] > now.isoformat(timespec="seconds"):
+            self.db.snooze(url, None)
+            self.notify(f"{pr_label(url)}: awake again; reviewed at the next check.", timeout=3)
+        else:
+            hours = self.cfg.schedule.snooze_hours
+            self.db.snooze(url, (now + timedelta(hours=hours)).isoformat(timespec="seconds"))
+            self.notify(f"{pr_label(url)}: snoozed for {hours:g}h. z again wakes it.", title="☾ Snoozed", timeout=4)
+        self.refresh_prs()
+
+    def action_ignore(self) -> None:
+        url = self.selected_url()
+        row = self.db.get(url) if url else None
+        if not row:
+            return
+        self.db.set_ignored(url, not row["ignored"])
+        self.notify(
+            f"{pr_label(url)}: "
+            + ("watched again." if row["ignored"] else "ignored: never reviewed automatically. i again undoes it."),
+            timeout=4,
+        )
+        self.refresh_prs()
+
+    def action_dashboard(self) -> None:
+        self.push_screen(DashboardScreen(self.db, animate=self.motion))
+
     def action_cycle_tests(self) -> None:
         """local → ci → off: e.g. ci on battery (nothing runs locally)."""
         order = ["local", "ci", "off"]
@@ -1416,8 +1667,9 @@ class ReviewerApp(App):
         self.render_topbar()
 
     def action_toggle_theme(self) -> None:
-        order = ["claude", "claude-light"] + (["custom"] if self.cfg.ui.theme == "custom" else [])
+        order = THEME_ORDER + (["custom"] if self.cfg.ui.theme == "custom" else [])
         self.theme = order[(order.index(self.theme) + 1) % len(order)] if self.theme in order else "claude"
+        self.notify(f"Theme: {self.theme}", timeout=2)
 
     # ------------------------------------------------------------ plugin keys
     def action_plugin_action(self, index: int) -> None:
@@ -1525,6 +1777,61 @@ class ReviewerApp(App):
             ),
             go,
         )
+
+
+class ReviewerCommands(Provider):
+    """Every action in the command palette (ctrl+p), searchable by name."""
+
+    COMMANDS = [
+        ("Check GitHub now", "check_now", "r"),
+        ("Review the selected PR now", "review_selected", "R"),
+        ("Open the PR on GitHub", "open_pr", "o"),
+        ("Open the bot's review", "open_review", "v"),
+        ("Chat with the review's Claude session", "chat", "c"),
+        ("Copy the PR link", "copy_link", "y"),
+        ("Copy the review as Markdown", "copy_review", "Y"),
+        ("Search PRs", "search", "/"),
+        ("Snooze / wake the selected PR", "snooze", "z"),
+        ("Ignore / watch the selected PR", "ignore", "i"),
+        ("Retry a failed PR", "retry", "x"),
+        ("Pause or resume automatic checks", "toggle_pause", "p"),
+        ("Dry run ↔ live", "toggle_mode", "m"),
+        ("Tests: local → ci → off", "cycle_tests", "T"),
+        ("Filter: all · open · needs attention · done", "cycle_filter", "f"),
+        ("Stats dashboard", "dashboard", "d"),
+        ("Agents view", "zoom_agents", "a"),
+        ("Zoom the activity feed", "zoom_feed", "l"),
+        ("Next theme", "toggle_theme", "t"),
+        ("Settings", "settings", "s"),
+        ("Help", "help", "h"),
+        ("Quit", "request_quit", "q"),
+    ]
+
+    def _run(self, action: str):
+        return lambda: self.app.call_later(self.app.run_action, action)
+
+    async def discover(self) -> Hits:
+        for title, action, key in self.COMMANDS:
+            yield DiscoveryHit(f"{title}  [{key}]", self._run(action), help=f"key: {key}")
+        for i, a in enumerate(getattr(self.app, "plugin_actions", [])):
+            yield DiscoveryHit(
+                f"{a.description}  [{a.key}]", self._run(f"plugin_action({i})"), help=f"plugin: {a.plugin}"
+            )
+
+    async def search(self, query: str) -> Hits:
+        matcher = self.matcher(query)
+        entries = [(f"{t}  [{k}]", a, f"key: {k}") for t, a, k in self.COMMANDS]
+        entries += [
+            (f"{a.description}  [{a.key}]", f"plugin_action({i})", f"plugin: {a.plugin}")
+            for i, a in enumerate(getattr(self.app, "plugin_actions", []))
+        ]
+        for title, action, help_ in entries:
+            score = matcher.match(title)
+            if score > 0:
+                yield Hit(score, matcher.highlight(title), self._run(action), help=help_)
+
+
+ReviewerApp.COMMANDS = App.COMMANDS | {ReviewerCommands}
 
 
 class PluginAPI:

@@ -1,0 +1,28 @@
+# Example profile: one team's or company's settings in one file.
+#
+#   uv run reviewer-bot --profile example        (or REVIEWER_BOT_PROFILE=example)
+#
+# Layered on top of config.toml (and under your config.local.toml), with its own
+# data folder (data/example/), so several teams can share one install.
+# Copy this file to profiles/<your-team>.toml and edit.
+
+[filters]
+repos_allow = ["acme/shop", "acme/api"]       # only this team's repos
+
+[posting]
+language = ""                                # e.g. "Portuguese", "Spanish", "German"
+tone = "friendly"                            # neutral · friendly · concise
+approve_event = "COMMENT"                    # recommend only; a human clicks approve
+
+[verdict]
+blocking_severities = ["important"]
+
+[tests]
+mode = "ci"                                  # this team trusts its CI
+
+[notify]
+webhook_url_env = "ACME_REVIEWS_WEBHOOK"     # the URL itself lives in that env var
+
+[repos.shop]
+instructions = "Prices are integer cents everywhere."
+test_commands.unit = "npx jest --maxWorkers=2 {spec}"

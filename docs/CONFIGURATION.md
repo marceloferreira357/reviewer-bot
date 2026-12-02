@@ -33,6 +33,8 @@ Relative paths resolve against the directory the files are in.
 | `active_hours` | `""` | `"08:30-19:00"` local time; overnight windows such as `"22:00-06:00"` work. `r` ignores it |
 | `active_days` | `[]` | `["mon","tue","wed","thu","fri"]`; empty means every day |
 | `max_reviews_per_cycle` | `3` | Reviews started per check; the rest queue for the next one |
+| `order` | `"oldest"` | Which waiting PRs are reviewed first: `oldest` or `newest` |
+| `snooze_hours` | `24` | How long `z` (or `reviewer-bot snooze`) holds a PR back |
 | `max_parallel_reviews` | `1` (team file: `2`) | Reviews running at the same time, 1–8 |
 
 ## `[tests]`
@@ -96,9 +98,29 @@ On a laptop, `2 × 2` is a sensible ceiling.
 | `inline_comments` | `true` | Findings on diff lines become line comments |
 | `min_comment_severity` | `"nit"` | `"important"` posts blockers only |
 | `signature` | … | Appended to every review body |
+| `language` | `""` | Language for summaries and comments, e.g. `"Portuguese"`; empty = English |
+| `tone` | `"neutral"` | `neutral` · `friendly` (encouraging) · `concise` (terse) |
+| `embed_state` | `true` | Hide what was reviewed in each posted review, so another machine or a routine resumes from it |
 
 When a dry-run review is followed by going live, and the PR head hasn't moved,
 the stored review is posted as-is, without re-running Claude.
+
+## `[notify]`
+
+| Key | Default | |
+|---|---|---|
+| `webhook_url_env` | `""` | **Name** of the environment variable holding the webhook URL (Slack, Teams, Discord, Mattermost…). The URL is a secret, so it never goes in a config file, and a URL here is refused |
+| `format` | `"slack"` | `slack` sends `{"text": …}`; `json` sends the whole event |
+| `events` | finished, failed | `review_finished` · `review_failed` · `held_for_ci` |
+
+## Profiles (teams and companies)
+
+`profiles/<name>.toml` holds one team's or company's settings: repos, agents,
+verdict rules, language, notifications… Run with `--profile <name>` or
+`REVIEWER_BOT_PROFILE=<name>`. Layering is config.toml < plugins < profile <
+config.local.toml, and each profile gets its **own data folder** (database,
+logs, worktrees), so several teams can share one install. See
+`profiles/example.toml`.
 
 ## `[budget]`
 

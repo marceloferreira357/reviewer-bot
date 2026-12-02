@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS prs (
     last_reviewed_sha       TEXT,
     last_reviewed_diff_hash TEXT,
     last_file_hashes        TEXT,          -- JSON {path: hash}: what a re-review diffs against
+    snoozed_until           TEXT,          -- ISO time: no automatic review before it
+    ignored                 INTEGER NOT NULL DEFAULT 0,   -- 1: never reviewed automatically
     last_review_url         TEXT,
     attempts                INTEGER NOT NULL DEFAULT 0,
     last_error              TEXT,
@@ -100,6 +102,10 @@ class DB:
         pr_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(prs)")}
         if "last_file_hashes" not in pr_cols:
             self.conn.execute("ALTER TABLE prs ADD COLUMN last_file_hashes TEXT")
+        if "snoozed_until" not in pr_cols:
+            self.conn.execute("ALTER TABLE prs ADD COLUMN snoozed_until TEXT")
+        if "ignored" not in pr_cols:
+            self.conn.execute("ALTER TABLE prs ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
         self.conn.commit()
 
     @_locked
@@ -133,7 +139,9 @@ class DB:
     @_locked
     def watched(self) -> list[sqlite3.Row]:
         marks = ",".join("?" * len(WATCHED))
-        return self.conn.execute(f"SELECT * FROM prs WHERE status IN ({marks}) ORDER BY created_at", WATCHED).fetchall()
+        return self.conn.execute(
+            f"SELECT * FROM prs WHERE status IN ({marks}) AND ignored = 0 ORDER BY created_at", WATCHED
+        ).fetchall()
 
     @_locked
     def all(self) -> list[sqlite3.Row]:
@@ -204,6 +212,68 @@ class DB:
             "SELECT p.*, COALESCE(SUM(r.cost_usd), 0) AS cost FROM prs p "
             "LEFT JOIN reviews r ON r.pr_id = p.id GROUP BY p.id ORDER BY p.updated_at DESC"
         ).fetchall()
+
+    @_locked
+    def snooze(self, url: str, until_iso: str | None) -> None:
+        self.conn.execute("UPDATE prs SET snoozed_until = ? WHERE url = ?", (until_iso, url))
+        self.conn.commit()
+
+    @_locked
+    def set_ignored(self, url: str, ignored: bool) -> None:
+        self.conn.execute("UPDATE prs SET ignored = ? WHERE url = ?", (int(ignored), url))
+        self.conn.commit()
+
+    @_locked
+    def export_rows(self, since_iso: str = "") -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT r.created_at, p.repo, p.number, p.title, p.author, p.url, r.sha, r.kind, r.verdict, r.posted,"
+            " r.review_url, r.cost_usd, r.duration_s, r.findings_json, r.tests_json, r.skills FROM reviews r"
+            " JOIN prs p ON p.id = r.pr_id WHERE r.created_at >= ? AND r.verdict IN ('APPROVE', 'REQUEST_CHANGES')"
+            " ORDER BY r.id",
+            (since_iso,),
+        ).fetchall()
+
+    @_locked
+    def dashboard(self, days: int = 14) -> dict:
+        """Everything the stats screen shows, in a handful of queries."""
+        from datetime import date, timedelta
+
+        done = "verdict IN ('APPROVE', 'REQUEST_CHANGES')"
+        n, approved, changes, avg_s = self.conn.execute(
+            f"SELECT COUNT(*), COALESCE(SUM(verdict = 'APPROVE'), 0), COALESCE(SUM(verdict = 'REQUEST_CHANGES'), 0),"
+            f" COALESCE(AVG(NULLIF(duration_s, 0)), 0) FROM reviews WHERE {done}"
+        ).fetchone()
+        cost = self.conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM reviews").fetchone()[0]
+        counts = dict(
+            self.conn.execute(
+                f"SELECT substr(created_at, 1, 10), COUNT(*) FROM reviews WHERE {done} AND created_at >= date('now', ?)"
+                " GROUP BY 1",
+                (f"-{days - 1} days",),
+            ).fetchall()
+        )
+        today = date.today()
+        per_day = {(today - timedelta(days=days - 1 - i)).isoformat(): 0 for i in range(days)}
+        for k in per_day:
+            per_day[k] = counts.get(k, 0)
+        by_repo = self.conn.execute(
+            "SELECT p.repo, COALESCE(SUM(r.cost_usd), 0) AS c FROM reviews r JOIN prs p ON p.id = r.pr_id"
+            " GROUP BY p.repo ORDER BY c DESC LIMIT 6"
+        ).fetchall()
+        agents: dict[str, int] = {}
+        for (fj,) in self.conn.execute(f"SELECT findings_json FROM reviews WHERE {done}"):
+            for f in json.loads(fj or "[]"):
+                src = (f.get("source") or "unknown").split(":")[-1]
+                agents[src] = agents.get(src, 0) + 1
+        return {
+            "reviews": n,
+            "approved": approved,
+            "changes": changes,
+            "cost": cost,
+            "avg_minutes": avg_s / 60,
+            "per_day": per_day,
+            "cost_by_repo": [(r.split("/")[-1], c) for r, c in by_repo],
+            "by_agent": sorted(agents.items(), key=lambda kv: -kv[1])[:8],
+        }
 
     @_locked
     def total_cost(self) -> float:

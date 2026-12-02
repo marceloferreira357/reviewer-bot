@@ -18,6 +18,10 @@ Everything in reviewer-bot can be done from the keyboard.
 | `t` | Switch between the dark and light Claude themes |
 | `T` | Test mode: **local** (run the planned suites here) → **ci** (use the PR's CI checks; nothing runs locally) → **off** |
 | `s` | Settings: the effective configuration, read-only |
+| `ctrl+p` | **Command palette**: every action, searchable by name |
+| `/` | **Search** the PR list (repo, number, title, author); `esc` clears |
+| `d` | **Stats** dashboard: reviews per day, verdicts, cost by repo, findings by agent |
+| `t` | Next theme: claude · claude-light · midnight · paper · high-contrast |
 | `h` / `?` | This help |
 | `tab` / `shift+tab` | Move between the PR list, details and the activity feed |
 | `q` | Quit (asks first if a review is running) |
@@ -34,6 +38,8 @@ Everything in reviewer-bot can be done from the keyboard.
 | `v` | Open the bot's last review on GitHub |
 | `c` | **Chat**: resume the Claude session that reviewed it, in the same checkout |
 | `x` | Retry a PR parked as *failed* |
+| `z` | **Snooze** the PR (no automatic review for `snooze_hours`); `z` again wakes it |
+| `i` | **Ignore** the PR (never reviewed automatically); `i` again watches it |
 | `y` | Copy the PR's **link** |
 | `Y` | Copy the bot's whole **review** (verdict, findings, tests) as Markdown, ready for Slack or Linear |
 

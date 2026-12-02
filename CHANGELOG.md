@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- **Five new review agents** (in `review-agents`, each scoped to the files it's for): `performance`, `accessibility` (WCAG), `api-contract`, `dependencies` and `docs-drift`.
+- **For teams and companies:** profiles (`--profile`, `profiles/<name>.toml`, separate data per profile), review language and tone, webhook notifications (Slack/Teams/Discord/any JSON; the URL is read from an environment variable), and queue order.
+- **Day-to-day:** snooze (`z`) and ignore (`i`) a PR, `reviewer-bot export` to CSV or JSON.
+- **UI:** command palette (`ctrl+p`), PR search (`/`), a review history timeline in the details pane, an animated stats dashboard (`d`), getting-started tips on first run, and three more themes: midnight, paper, high-contrast.
+
 ## 0.6.1
 
 - **No per-review cap by default:** `max_usd_per_review` and `max_usd_per_large_review` default to `0` (unlimited, ∞). A capped review stopped half-way with `error_max_budget_usd` and was retried, paying twice. Set a number to cap it again.

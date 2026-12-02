@@ -1,5 +1,8 @@
 # reviewer-bot — TEAM configuration (committed).
 #
+# Several teams or companies on one install? Put each one's settings in
+# profiles/<name>.toml and run with --profile <name> (see profiles/example.toml).
+#
 # Put personal settings in config.local.toml next to this file (gitignored);
 # its values override these key by key. `uv run reviewer-bot init` creates it.
 # Relative paths resolve against this file's directory. Every key is optional;
@@ -38,6 +41,10 @@ max_reviews_per_cycle = 3
 # Reviews that run at the same time. Each one is a Claude session plus its own
 # test runs, so 2 already doubles CPU load while tests run. 1..8.
 max_parallel_reviews = 2
+# When more PRs wait than fit in a check: "oldest" first (fair) or "newest".
+order = "oldest"
+# How long z (snooze) holds a PR back from automatic reviews.
+snooze_hours = 24
 
 [filters]
 # Which PRs are yours to review:
@@ -110,6 +117,10 @@ signature = "_Automated review by reviewer-bot (Claude Code)._"
 # Hide what was reviewed in each posted review (commit, diff fingerprint,
 # findings), so a fresh machine or a cloud routine picks up where it left off.
 embed_state = true
+# Language for summaries and comments, e.g. "Portuguese". "" = English.
+language = ""
+# neutral · friendly (encouraging, notes what's good) · concise (terse).
+tone = "neutral"
 
 [budget]
 # Cap per review session (claude --max-budget-usd). 0 = unlimited (∞): a
@@ -152,11 +163,19 @@ block_on_test_failures = true
 [prompt]
 extra_instructions = ""
 
+# Webhook notifications (Slack, Teams, Discord, Mattermost, or any JSON receiver).
+# webhook_url_env is the NAME of an environment variable: the URL is a secret
+# and never goes in a config file.
+[notify]
+webhook_url_env = ""
+format = "slack"                     # "slack" = {"text": …}; "json" = the whole event
+events = ["review_finished", "review_failed"]   # also: held_for_ci
+
 # Remap any key by its action name (see docs/PLUGINS.md), e.g. check_now = "c".
 [keys]
 
 [ui]
-# claude · claude-light · custom (built from `colors`, e.g. { primary = "#4F8CFF" })
+# claude · claude-light · midnight · paper · high-contrast · custom (from `colors`)
 theme = "claude"
 animate_splash = true
 # macOS notification when a review is posted or fails.

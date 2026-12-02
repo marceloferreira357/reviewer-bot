@@ -29,3 +29,40 @@ name = "review-agents:engineering"
 args = "{target}"
 paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.sql"]
 on_re_review = false
+
+# Performance regressions: N+1, quadratic work, unbounded reads, missing indexes. First review only.
+[[skills]]
+name = "review-agents:performance"
+args = "{target}"
+paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.go", "**/*.rb", "**/*.java", "**/*.kt", "**/*.sql"]
+on_re_review = false
+
+# WCAG accessibility, only when UI files change. First review only.
+[[skills]]
+name = "review-agents:accessibility"
+args = "{target}"
+paths = ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.html", "**/*.css", "**/*.scss"]
+on_re_review = false
+
+# Breaking changes for API consumers, only when contracts change.
+[[skills]]
+name = "review-agents:api-contract"
+args = "{target}"
+paths = ["**/*controller*", "**/*resolver*", "**/routes/**", "**/*router*", "**/*.graphql", "**/*.gql",
+         "**/openapi*", "**/swagger*", "**/*.proto", "**/*event*", "**/*webhook*", "**/sdk/**", "**/public/**"]
+on_re_review = false
+
+# Dependency changes, only when manifests or lockfiles change.
+[[skills]]
+name = "review-agents:dependencies"
+args = "{target}"
+paths = ["**/package.json", "**/pyproject.toml", "**/requirements*.txt", "**/go.mod", "**/Cargo.toml", "**/Gemfile",
+         "**/pom.xml", "**/build.gradle*", "**/composer.json", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml"]
+on_re_review = false
+
+# Documentation the change made wrong. First review only.
+[[skills]]
+name = "review-agents:docs-drift"
+args = "{target}"
+paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.go", "**/*.rb", "**/*.toml", "**/*.yml", "**/*.yaml"]
+on_re_review = false

@@ -99,9 +99,9 @@ sparkline. Select any text with the mouse and copy it.
 <td valign="top">
 
 **🧩 Make it yours**<br>
-Settings for verdict rules, team prompts, themes and keys. **Plugins** add
-review agents, Python hooks into every stage of a review, and new keys in the
-app, with no fork needed.
+Settings for verdict rules, team prompts, review **language and tone**, themes
+and keys. **Profiles** give each team or company its own settings and data.
+**Plugins** add review agents, Python hooks and new keys, with no fork needed.
 
 </td>
 </tr>
@@ -189,6 +189,11 @@ state, time, steps, what it's doing right now, then what it found.
 | `test-gaps` | code changes (first review) | behaviour no test would catch |
 | `run-tests` | a test plan exists | runs the planned suites and reports one result per suite |
 | `regression-check` | code changes | callers outside the diff that the change breaks |
+| `performance` | code changes (first review) | N+1s, quadratic work, unbounded reads, missing indexes, memory growth |
+| `accessibility` | UI files change | WCAG: labels, keyboard access, focus, contrast, ARIA |
+| `api-contract` | routes, schemas, events change | breaking changes for API consumers, versioning |
+| `dependencies` | manifests or lockfiles change | new or upgraded packages: need, licence, risk, pinning, lockfile drift |
+| `docs-drift` | code changes (first review) | README, docs, comments and examples the change made wrong |
 
 Agents that don't apply to a PR never start. Each agent keeps its file reads,
 grep output and test logs in its own context; the orchestrator only reads
@@ -242,7 +247,9 @@ only the files changed since the last review are planned.
 
 | Key | |
 |---|---|
-| `a` | **agents** view |
+| `a` · `d` | **agents** view · **stats** dashboard |
+| `/` · `ctrl+p` | **search** PRs · **command palette** |
+| `z` · `i` | snooze · ignore the PR |
 | `p` | pause or resume automatic checks |
 | `m` | dry run ↔ live (asks first) |
 | `f` | filter: all · open · needs attention · done |
@@ -262,6 +269,10 @@ feed, help) and press `ctrl+c` or `cmd+c` to copy it. With nothing selected,
 <summary><b>More screenshots</b></summary>
 
 <br>
+
+**Stats** (`d`): reviews per day, verdicts, cost by repo, findings by agent; the bars grow in
+
+<img src="docs/images/dashboard.svg" alt="stats dashboard">
 
 **A verdict lands**: confetti for Approve, a shake for Request changes, while another review's agents keep working
 
@@ -332,6 +343,9 @@ uv run reviewer-bot post repo#N        # publish one held dry-run review
 uv run reviewer-bot chat repo#N        # resume that review's Claude session
 uv run reviewer-bot retry repo#N       # un-park a failed PR
 uv run reviewer-bot plugins [new name] # list plugins, or scaffold one
+uv run reviewer-bot snooze|ignore repo#N  # hold a PR back for a while · for good
+uv run reviewer-bot export [--format json] [--days 30] [-o file]  # reviews for reports
+uv run reviewer-bot --profile acme     # a team's or company's own settings and data
 uv run reviewer-bot config             # print and validate the merged configuration
 uv run reviewer-bot routine next|submit  # experimental: run as a Claude Code routine
 ```
@@ -372,7 +386,14 @@ max_usd_per_day = 0                      # 0 = unlimited (∞)
 | per day | **∞** (`max_usd_per_day = 0`); set a number to cap it |
 | per check | 3 reviews (`max_reviews_per_cycle`); the rest queue for the next check |
 
-The top bar shows today's spend and the total; `status` prints it too.
+The top bar shows today's spend and the total; `status`, `export` and the
+stats dashboard (`d`) break it down.
+
+### Notifications
+
+Set `[notify] webhook_url_env` to the **name** of an environment variable that
+holds a Slack, Teams, Discord or Mattermost webhook URL. You'll get a message
+when a review is posted or fails. The URL never goes in a config file.
 
 → **[Full reference](docs/CONFIGURATION.md)**
 

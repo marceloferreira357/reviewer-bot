@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
-from . import ci, claude_runner, compat, decide, diffutil, plugins, testplan, workspace
+from . import ci, claude_runner, compat, decide, diffutil, notify, plugins, testplan, workspace
 from .config import Config, SkillConfig
 from .db import DB
 from .github import GhError, GitHub, diff_too_large
@@ -176,6 +176,20 @@ def in_active_window(cfg: Config, now: datetime | None = None) -> bool:
     return True
 
 
+def voice(posting) -> str:
+    """Language and tone for everything the review says to the author."""
+    parts = []
+    if posting.language:
+        parts.append(f"Write every summary and finding in {posting.language}.")
+    tone = {
+        "friendly": "Use a warm, encouraging tone: start by noting what's good, then explain issues kindly.",
+        "concise": "Be terse: one short sentence per finding, no pleasantries.",
+    }.get(posting.tone)
+    if tone:
+        parts.append(tone)
+    return " ".join(parts)
+
+
 def _minutes_since(iso: str) -> float:
     try:
         then = datetime.fromisoformat(iso)
@@ -290,8 +304,11 @@ class Bot:
             return []
 
         need_diff: list[tuple] = []  # (row, pr, why)
+        now_iso = datetime.now(UTC).isoformat(timespec="seconds")
         for row in rows:
             url = row["url"]
+            if row["snoozed_until"] and row["snoozed_until"] > now_iso:
+                continue  # snoozed with z: not before then
             pr = fresh.get(url)
             if pr is None:
                 self.r.note(f"{url} is no longer reachable; skipping it this check")
@@ -406,6 +423,9 @@ class Bot:
             self.db.update(url, status="failed" if parked else "error", attempts=attempts, last_error=str(e)[:4000])
             log.debug("review failed", exc_info=True)
             self.r.review_failed(url, str(e), attempts, parked)
+            notify.send(
+                self.cfg, "review_failed", {"url": url, "repo": row["repo"], "number": row["number"], "error": str(e)}
+            )
 
     def _review(self, row, force: bool = False) -> None:
         prep = self._prepare(row, force)
@@ -520,6 +540,7 @@ class Bot:
                 x
                 for x in (
                     self.cfg.prompt.extra_instructions,
+                    voice(self.cfg.posting),
                     self.cfg.repo(pr.repo).instructions,
                     self.hooks.text("prompt_extra", ctx),
                 )
@@ -601,6 +622,7 @@ class Bot:
             last_error=None,
         )
         self.r.review_held(row["url"], f"{ci_res.details}; the review posts when CI finishes")
+        notify.send(self.cfg, "held_for_ci", {"url": row["url"], "repo": pr.repo, "number": pr.number})
 
     def _finalize_held(self, row, pr, ci_res, timed_out: bool) -> None:
         held = self.db.last_review(row["id"])
@@ -702,6 +724,19 @@ class Bot:
             last_review_url=review_url,
             attempts=0,
             last_error=None,
+        )
+        notify.send(
+            self.cfg,
+            "review_finished",
+            {
+                "url": url,
+                "repo": pr.repo,
+                "number": pr.number,
+                "verdict": verdict.event,
+                "blocking": list(verdict.blocking),
+                "posted": not self.cfg.dry_run,
+                "review_url": review_url,
+            },
         )
         self.hooks.notify(
             "after_review",
@@ -836,6 +871,8 @@ class Bot:
         self.r.cycle_started()
         requested = self.discover()
         todo = self.plan(requested)
+        if self.cfg.schedule.order == "newest":
+            todo = list(reversed(todo))  # plan() walks PRs oldest-first
         batch = todo[: self.cfg.schedule.max_reviews_per_cycle]
         reviewed = self.run_reviews(batch) if batch else 0
         stats = {

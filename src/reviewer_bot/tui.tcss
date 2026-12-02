@@ -221,3 +221,29 @@ Screen > .screen--selection {
     background: $primary 45%;
     color: $foreground;
 }
+
+/* / search: hidden until asked for, then slides open above the PR list. */
+#search {
+    display: none;
+    height: 3;
+    border: round $primary;
+    background: $surface;
+}
+
+#search.visible {
+    display: block;
+}
+
+DashboardScreen {
+    align: center middle;
+    background: $background 70%;
+}
+
+#dash-box {
+    width: 90%;
+    max-width: 110;
+    height: 88%;
+    border: heavy $primary;
+    background: $surface;
+    padding: 0 1;
+}

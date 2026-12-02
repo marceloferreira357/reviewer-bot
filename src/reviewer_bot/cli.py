@@ -269,6 +269,83 @@ def cmd_routine(cfg, args) -> int:
         return 1
 
 
+def cmd_export(cfg, args) -> int:
+    """Reviews as CSV or JSON, for reports and dashboards."""
+    import csv
+    from datetime import UTC, datetime, timedelta
+
+    since = ""
+    if args.days:
+        since = (datetime.now(UTC) - timedelta(days=args.days)).isoformat(timespec="seconds")
+    rows = []
+    for r in DB(cfg.db_path).export_rows(since):
+        findings = json.loads(r["findings_json"] or "[]")
+        tests = json.loads(r["tests_json"] or "{}")
+        rows.append(
+            {
+                "date": r["created_at"],
+                "repo": r["repo"],
+                "pr": r["number"],
+                "title": r["title"],
+                "author": r["author"],
+                "url": r["url"],
+                "commit": r["sha"],
+                "kind": r["kind"],
+                "verdict": r["verdict"],
+                "posted": bool(r["posted"]),
+                "review_url": r["review_url"] or "",
+                "cost_usd": round(r["cost_usd"] or 0, 4),
+                "minutes": round((r["duration_s"] or 0) / 60, 1),
+                "blocking": sum(f.get("severity") == "important" for f in findings),
+                "nits": sum(f.get("severity") == "nit" for f in findings),
+                "tests": tests.get("status", ""),
+                "agents": " ".join(json.loads(r["skills"] or "[]")),
+            }
+        )
+    import contextlib
+
+    target = open(args.output, "w", newline="", encoding="utf-8") if args.output else contextlib.nullcontext(sys.stdout)  # noqa: SIM115
+    with target as out:
+        if args.format == "json":
+            json.dump(rows, out, indent=1)
+            out.write("\n")
+        else:
+            w = csv.DictWriter(out, fieldnames=list(rows[0]) if rows else ["date"])
+            w.writeheader()
+            w.writerows(rows)
+    if args.output:
+        ui.console.print(f"[green]✔ {len(rows)} reviews → {args.output}[/]")
+    return 0
+
+
+def cmd_snooze(cfg, args) -> int:
+    from datetime import UTC, datetime, timedelta
+
+    db = DB(cfg.db_path)
+    row = _find(db, args.pr)
+    if not row:
+        ui.console.print(f"not tracked (or ambiguous): {args.pr}")
+        return 1
+    hours = args.hours or cfg.schedule.snooze_hours
+    until = (datetime.now(UTC) + timedelta(hours=hours)).isoformat(timespec="seconds")
+    db.snooze(row["url"], None if args.off else until)
+    ui.console.print(f"{row['repo']}#{row['number']}: " + ("snooze cleared" if args.off else f"snoozed for {hours:g}h"))
+    return 0
+
+
+def cmd_ignore(cfg, args) -> int:
+    db = DB(cfg.db_path)
+    row = _find(db, args.pr)
+    if not row:
+        ui.console.print(f"not tracked (or ambiguous): {args.pr}")
+        return 1
+    db.set_ignored(row["url"], not args.off)
+    ui.console.print(
+        f"{row['repo']}#{row['number']}: " + ("watched again" if args.off else "ignored (never reviewed automatically)")
+    )
+    return 0
+
+
 def cmd_chat(cfg, args) -> int:
     """Resume the Claude session that reviewed a PR, in the same checkout."""
     db = DB(cfg.db_path)
@@ -356,6 +433,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", type=Path, default=None, help="path to config.toml")
     p.add_argument("--dry-run", action="store_true", help="review but post nothing to GitHub")
     p.add_argument("--no-animation", action="store_true", help="skip the splash animation")
+    p.add_argument("--profile", default="", help="use profiles/<name>.toml and its own data folder (team/company)")
     p.add_argument(
         "--tests",
         choices=["local", "ci", "off"],
@@ -380,6 +458,17 @@ def main(argv: list[str] | None = None) -> int:
     rt = sub.add_parser("routine", help="EXPERIMENTAL: run as a Claude Code routine (next / submit <task>)")
     rt.add_argument("action", choices=["next", "submit"])
     rt.add_argument("task", nargs="?")
+    ex = sub.add_parser("export", help="reviews as CSV or JSON (reports, dashboards)")
+    ex.add_argument("--format", choices=["csv", "json"], default="csv")
+    ex.add_argument("--days", type=float, default=0, help="only the last N days")
+    ex.add_argument("-o", "--output", help="write to a file instead of stdout")
+    sn = sub.add_parser("snooze", help="no automatic review of a PR for a while (z in the app)")
+    sn.add_argument("pr")
+    sn.add_argument("--hours", type=float, default=0)
+    sn.add_argument("--off", action="store_true", help="clear the snooze")
+    ig = sub.add_parser("ignore", help="never review a PR automatically (i in the app)")
+    ig.add_argument("pr")
+    ig.add_argument("--off", action="store_true", help="watch it again")
     c = sub.add_parser("chat", help="resume the Claude session that reviewed a PR")
     c.add_argument("pr", help="URL, repo#N or #N")
     sub.add_parser("config", help="print and validate the configuration")
@@ -392,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_init(args)
 
     try:
-        cfg = config_mod.load(args.config)
+        cfg = config_mod.load(args.config, profile=args.profile)
     except config_mod.ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
         return 2
@@ -416,6 +505,9 @@ def main(argv: list[str] | None = None) -> int:
         "post": cmd_post,
         "plugins": cmd_plugins,
         "routine": cmd_routine,
+        "export": cmd_export,
+        "snooze": cmd_snooze,
+        "ignore": cmd_ignore,
     }[args.cmd]
     return handler(cfg, args)
 
