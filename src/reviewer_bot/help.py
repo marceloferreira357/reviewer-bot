@@ -16,6 +16,7 @@ Everything in reviewer-bot can be done from the keyboard.
 | `a` | Zoom the **agents** view: every running review and its agents (press again to restore) |
 | `l` | Zoom the Claude activity feed (press again to restore) |
 | `t` | Switch between the dark and light Claude themes |
+| `T` | Test mode: **local** (run the planned suites here) → **ci** (use the PR's CI checks; nothing runs locally) → **off** |
 | `s` | Settings: the effective configuration, read-only |
 | `h` / `?` | This help |
 | `tab` / `shift+tab` | Move between the PR list, details and the activity feed |
@@ -81,6 +82,7 @@ macOS, Linux and Windows (Windows Terminal is recommended).
 | ✖ changes requested | Our last review found blockers |
 | ⚠ error | The review failed; retried at the next check |
 | ⚠ failed | Failed `max_attempts` times; press `x` to retry |
+| ⏳ waiting for CI | The agents are done; the review posts when the PR's CI finishes (`[tests] mode = "ci"`) |
 | ⊘ too large | Over `max_changed_lines` (a deleted file counts as 1 line). Re-measured every check; press `R` to review it anyway |
 | – dropped | Your review request was removed before we reviewed it |
 | ⇢ merged / × closed | Done; no longer watched |

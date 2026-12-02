@@ -9,10 +9,97 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _state import locked_state
 
 
+def _pr_item(p):
+    owner_repo = p["repository"]["nameWithOwner"]
+    return {
+        "html_url": p["url"],
+        "repository_url": f"https://api.github.com/repos/{owner_repo}",
+        "number": p["number"],
+        "title": p["title"],
+        "user": p["author"],
+        "draft": p["isDraft"],
+        "labels": p.get("labels", []),
+    }
+
+
+def rest_get(st, args):
+    """GitHub REST GETs, as `gh api` makes them."""
+    path = next(a for a in args[1:] if a.startswith(("repos/", "search/")))
+    path, _, _query = path.partition("?")
+    parts = path.split("/")
+    if path == "search/issues":
+        q = next(a[2:] for a in args if a.startswith("q="))
+        if "user-review-requested:@me" in q:
+            wanted = {"direct"}
+        elif "assignee:@me" in q:
+            wanted = {"assigned"}
+        elif "reviewed-by:@me" in q:
+            wanted = {"rerequested", "reviewed"}
+        else:
+            wanted = {"direct", "team"}
+        items = [_pr_item(p) for p in st["search"] if p.get("source", "direct") in wanted]
+        print(json.dumps({"total_count": len(items), "items": items}))
+        return 0
+    repo = "/".join(parts[1:3])
+    if parts[3] == "pulls":
+        url = f"https://github.com/{repo}/pull/{parts[4]}"
+        if len(parts) == 5:
+            if "Accept: application/vnd.github.diff" in args:
+                sys.stdout.write(st["diffs"][url])
+                return 0
+            pr = st["prs"][url]
+            print(
+                json.dumps(
+                    {
+                        "state": "open" if pr["state"] == "OPEN" else "closed",
+                        "merged": pr["state"] == "MERGED",
+                        "draft": pr["isDraft"],
+                        "title": pr["title"],
+                        "user": pr["author"],
+                        "head": {"sha": pr["headRefOid"]},
+                        "base": {"ref": pr["baseRefName"]},
+                    }
+                )
+            )
+            return 0
+        if parts[5] == "requested_reviewers":
+            src = next((p.get("source") for p in st["search"] if p["url"] == url), "")
+            print(json.dumps({"users": [{"login": st["login"]}] if src == "rerequested" else [], "teams": []}))
+            return 0
+        if parts[5] == "reviews":
+            endpoint = f"repos/{repo}/pulls/{parts[4]}/reviews"
+            mine = [
+                {
+                    "user": {"login": st["login"]},
+                    "body": x["payload"]["body"],
+                    "html_url": f"https://github.com/{endpoint}#{i}",
+                }
+                for i, x in enumerate(st.get("posted", []))
+                if x["endpoint"] == endpoint
+            ]
+            print(json.dumps(st.get("foreign_reviews", {}).get(endpoint, []) + mine))
+            return 0
+    if parts[3] == "commits":
+        ci = st.get("ci", {}).get(parts[4], {})
+        if parts[5] == "check-runs":
+            print(json.dumps({"total_count": len(ci.get("check_runs", [])), "check_runs": ci.get("check_runs", [])}))
+        else:
+            print(json.dumps({"state": "success", "statuses": ci.get("statuses", [])}))
+        return 0
+    print(f"fake gh: unsupported REST path {path}", file=sys.stderr)
+    return 2
+
+
 def main(args):
     path = os.environ["FAKE_GH_STATE"]
     with locked_state(path) as st:
         st.setdefault("calls", []).append(args)
+        if st.get("proxy") and (args[:1] in (["pr"], ["search"]) or args[:2] == ["api", "graphql"]):
+            # A cloud routine's GitHub proxy: GraphQL and `gh pr`/`gh search` are refused.
+            print("gh: HTTP 403: Forbidden (graphql is not allowed through the proxy)", file=sys.stderr)
+            return 1
+        if args[0] == "api" and "POST" not in args and args[1] not in ("user", "graphql"):
+            return rest_get(st, args)
         if args[:2] == ["api", "user"]:
             print(st["login"])
         elif args[:2] == ["search", "prs"] and st.get("search_error"):

@@ -24,6 +24,19 @@ def rate_limited(e: Exception) -> bool:
     return "rate limit" in msg or "secondary rate" in msg or "abuse detection" in msg
 
 
+def _blocked(e: Exception) -> bool:
+    """GraphQL / `gh pr` refused (e.g. behind a cloud routine's GitHub proxy)."""
+    msg = str(e).lower()
+    return ("403" in msg and not rate_limited(e)) or ("graphql" in msg and "forbidden" in msg)
+
+
+REST_QUERY = {
+    "direct": "user-review-requested:@me",
+    "assigned": "assignee:@me",
+    "team": "review-requested:@me",
+}
+
+
 def diff_too_large(e: Exception) -> bool:
     """GitHub refuses diffs past ~20,000 lines / 300 files with HTTP 406."""
     msg = str(e).lower()
@@ -51,9 +64,13 @@ def parse_url(url: str) -> tuple[str, int]:
 
 
 class GitHub:
-    def __init__(self, gh_bin: str = "gh"):
+    def __init__(self, gh_bin: str = "gh", rest_only: bool = False):
         self.gh = gh_bin
         self._login: str | None = None
+        # REST only: no GraphQL and no `gh pr`/`gh search` subcommands. Cloud
+        # routines' GitHub proxy blocks those (HTTP 403); switched on by config,
+        # or automatically the first time GraphQL is refused.
+        self.rest_only = rest_only
 
     def _run(self, *args: str, input: str | None = None) -> str:
         proc = subprocess.run(
@@ -74,6 +91,18 @@ class GitHub:
         "team": ["--review-requested=@me"],  # you, or any team you're in
     }
 
+    def _fallback(self, gql, rest):
+        """GraphQL first (faster, batched); REST when it's blocked."""
+        if self.rest_only:
+            return rest()
+        try:
+            return gql()
+        except GhError as e:
+            if not _blocked(e):
+                raise
+            self.rest_only = True
+            return rest()
+
     def review_requested(self, sources: tuple[str, ...] | list[str] = ("direct", "assigned")) -> list[dict]:
         """Open PRs that are yours to review, de-duplicated across sources.
         Each carries `source`: the first source that found it."""
@@ -81,10 +110,13 @@ class GitHub:
         # limits to concurrent requests (HTTP 403), and these are only 2-3 calls.
         seen: dict[str, dict] = {}
         for src in sources:
-            for p in self._search(self.SOURCE_QUERY[src]):
+            found = self._fallback(
+                lambda q=self.SOURCE_QUERY[src]: self._search(q), lambda src=src: self._rest_search(REST_QUERY[src])
+            )
+            for p in found:
                 seen.setdefault(p["url"], {**p, "source": src})
             if src == "direct":
-                for p in self._rerequested():
+                for p in self._fallback(self._rerequested, self._rest_rerequested):
                     seen.setdefault(p["url"], {**p, "source": "direct"})
         return list(seen.values())
 
@@ -158,6 +190,17 @@ class GitHub:
         ]
 
     def pr(self, url: str) -> PullRequest:
+        if self.rest_only:
+            return self._rest_pr(url)
+        try:
+            return self._gh_pr(url)
+        except GhError as e:
+            if not _blocked(e):
+                raise
+            self.rest_only = True
+            return self._rest_pr(url)
+
+    def _gh_pr(self, url: str) -> PullRequest:
         repo, number = parse_url(url)
         d = json.loads(
             self._run(
@@ -183,6 +226,9 @@ class GitHub:
     BATCH = 40  # PRs per GraphQL query
 
     def prs(self, urls: list[str]) -> dict[str, PullRequest | None]:
+        return self._fallback(lambda: self._gql_prs(urls), lambda: self._rest_prs(urls))
+
+    def _gql_prs(self, urls: list[str]) -> dict[str, PullRequest | None]:
         """Refresh many PRs in one GraphQL round-trip per BATCH, instead of one
         `gh pr view` process each. A PR that no longer resolves maps to None."""
         out: dict[str, PullRequest | None] = {}
@@ -214,7 +260,83 @@ class GitHub:
         return out
 
     def diff(self, url: str) -> str:
-        return self._run("pr", "diff", url)
+        repo, number = parse_url(url)
+        return self._fallback(
+            lambda: self._run("pr", "diff", url),
+            lambda: self._run("api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff"),
+        )
+
+    # ---------------------------------------------------------------- REST
+    def _rest_search(self, q: str) -> list[dict]:
+        out = self._run(
+            "api", "-X", "GET", "search/issues", "-f", f"q=is:pr is:open archived:false {q}", "-f", "per_page=100"
+        )
+        items = json.loads(out).get("items", [])
+        return [
+            {
+                "url": it["html_url"],
+                "repo": it["repository_url"].split("/repos/", 1)[1],
+                "number": it["number"],
+                "title": it["title"],
+                "author": (it.get("user") or {}).get("login", ""),
+                "is_draft": bool(it.get("draft")),
+                "labels": [lb["name"] for lb in it.get("labels") or []],
+            }
+            for it in items
+        ]
+
+    def _rest_rerequested(self) -> list[dict]:
+        """Re-requests over REST: the PRs you've reviewed, then each one's
+        requested reviewers (a call per PR; GraphQL does it in one)."""
+        me = self.login()
+        found = []
+        for p in self._rest_search("reviewed-by:@me")[:50]:
+            req = json.loads(self._run("api", f"repos/{p['repo']}/pulls/{p['number']}/requested_reviewers"))
+            if me in {u.get("login") for u in req.get("users", [])}:
+                found.append(p)
+        return found
+
+    def _rest_pr(self, url: str) -> PullRequest:
+        repo, number = parse_url(url)
+        d = json.loads(self._run("api", f"repos/{repo}/pulls/{number}"))
+        state = "MERGED" if d.get("merged") else ("OPEN" if d["state"] == "open" else "CLOSED")
+        return PullRequest(
+            url=url,
+            repo=repo,
+            number=number,
+            title=d["title"],
+            author=(d.get("user") or {}).get("login", ""),
+            state=state,
+            is_draft=bool(d.get("draft")),
+            head_sha=d["head"]["sha"],
+            base_ref=d["base"]["ref"],
+        )
+
+    def _rest_prs(self, urls: list[str]) -> dict[str, PullRequest | None]:
+        out: dict[str, PullRequest | None] = {}
+        for u in urls:
+            try:
+                out[u] = self._rest_pr(u)
+            except GhError:
+                out[u] = None
+        return out
+
+    def ci(self, repo: str, sha: str) -> tuple[list[dict], list[dict]]:
+        """Check runs and commit statuses for a commit (REST; works everywhere)."""
+        runs = json.loads(self._run("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100")).get("check_runs", [])
+        statuses = json.loads(self._run("api", f"repos/{repo}/commits/{sha}/status")).get("statuses", [])
+        return runs, statuses
+
+    def my_last_review(self, repo: str, number: int) -> dict | None:
+        """Your newest review on a PR that carries reviewer-bot's hidden state."""
+        from .decide import STATE_PREFIX
+
+        me = self.login()
+        reviews = json.loads(self._run("api", f"repos/{repo}/pulls/{number}/reviews?per_page=100"))
+        mine = [
+            r for r in reviews if (r.get("user") or {}).get("login") == me and STATE_PREFIX in (r.get("body") or "")
+        ]
+        return mine[-1] if mine else None
 
     def post_review(self, repo: str, number: int, payload: dict) -> str:
         out = self._run(

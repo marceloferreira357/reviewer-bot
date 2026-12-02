@@ -38,6 +38,7 @@ STATUS_STYLE = {
     "error": (WARN, "⚠ error (will retry)"),
     "failed": (BAD, "⚠ failed (needs retry)"),
     "skipped": (MUTED, "⊘ skipped (too large)"),
+    "awaiting_ci": (CLAY_LIGHT, "⏳ waiting for CI"),
     "dropped": (MUTED, "– dropped"),
     "merged": (MUTED, "⇢ merged"),
     "closed": (MUTED, "× closed"),
@@ -172,6 +173,10 @@ class RichReporter(Reporter):
             lines.append(Text(review_url, style=f"underline {CLAY_LIGHT}"))
         lines.append(Text(f"ask Claude about it:  reviewer-bot chat {_pr_label(url)}", style=MUTED))
         console.print(Panel(Group(*lines), border_style=color, padding=(0, 1)))
+
+    def review_held(self, url, msg) -> None:
+        self._stop()
+        console.print(Text(f"  ⏳ {_pr_label(url)}: agents done · {msg}", style=CLAY_LIGHT))
 
     def review_failed(self, url, error, attempts, parked) -> None:
         self._stop()

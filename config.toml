@@ -14,6 +14,9 @@ data_dir = "data"
 # Usually overridden per person in config.local.toml.
 checkouts_root = "~/Developer"
 gh_bin = "gh"
+# Use only GitHub's REST API (no GraphQL, no `gh pr`): for cloud routines.
+# It also switches on by itself when GraphQL is refused.
+gh_rest_only = false
 # Extra Claude Code plugin folders loaded into every review session. Plugins
 # under plugins/ (reviewer-bot plugins) are found and loaded automatically.
 plugin_dirs = []
@@ -65,7 +68,16 @@ ignore_paths = [
 re_review_after_approval = true
 
 [tests]
-enabled = true
+# Where test results come from (T in the app cycles it; --tests on the CLI):
+#   "local"  run the planned suites on this machine (the run-tests agent)
+#   "ci"     use each PR's own CI checks: nothing runs locally (battery-friendly)
+#   "off"    no tests
+mode = "local"
+# CI checks that aren't tests, as globs (e.g. a review bot's own check).
+ci_ignore = ["*coderabbit*"]
+# In "ci" mode a finished review waits this long for running CI, then posts
+# anyway (saying CI hadn't finished). Waiting costs no tokens.
+ci_wait_minutes = 60
 # Test kinds the bot may run. Each PR gets only the kinds its changes call for
 # (planned in Python from the changed files, for free; on re-reviews, from the
 # files changed since the last review). Each repo's commands: [repos.*].
@@ -95,6 +107,9 @@ inline_comments = true
 # "nit" posts every finding; "important" posts only the blockers.
 min_comment_severity = "nit"
 signature = "_Automated review by reviewer-bot (Claude Code)._"
+# Hide what was reviewed in each posted review (commit, diff fingerprint,
+# findings), so a fresh machine or a cloud routine picks up where it left off.
+embed_state = true
 
 [budget]
 # Hard cap per review session (claude --max-budget-usd). 0 = none.

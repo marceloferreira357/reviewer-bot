@@ -121,6 +121,28 @@ def _link_node_modules(src_root: Path, dst_root: Path) -> list[Path]:
     return linked
 
 
+def open_worktree(cfg: Config, gh_bin: str, repo: str, number: int, sha: str, base_ref: str) -> Path:
+    """A worktree that outlives this process (routines: `next` opens it, `submit`
+    closes it). No node_modules links: routines run tests via CI."""
+    with _registry_lock:
+        clone = base_clone(cfg, gh_bin, repo)
+    path = cfg.worktrees_dir / f"{repo.replace('/', '__')}-pr{number}"
+    with _clone_lock(clone):
+        _git(clone, "fetch", "--quiet", "origin", f"pull/{number}/head", base_ref, timeout=1800)
+        if path.exists():
+            _remove(clone, path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _git(clone, "worktree", "add", "--detach", str(path), sha)
+    return path
+
+
+def close_worktree(cfg: Config, gh_bin: str, repo: str, path: Path) -> None:
+    with _registry_lock:
+        clone = base_clone(cfg, gh_bin, repo)
+    with _clone_lock(clone):
+        _remove(clone, path)
+
+
 @contextlib.contextmanager
 def pr_checkout(cfg: Config, gh_bin: str, repo: str, number: int, sha: str, base_ref: str) -> Iterator[Path]:
     with _registry_lock:

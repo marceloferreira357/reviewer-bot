@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+Based on feedback from a teammate: let CI do the testing, and let it run without a laptop.
+
+- **Test modes:** `[tests] mode = "local" | "ci" | "off"`, switched with `T` in the app or `--tests` on the CLI. In `ci` mode nothing runs locally: the bot reads the PR's check runs and commit statuses, holds a finished review while CI is running, and posts it once CI finishes, without another Claude run. A red CI requests changes, and `ci_wait_minutes` caps the wait.
+- **State in GitHub:** each posted review hides what was reviewed (`[posting] embed_state`), so a new machine or a cloud routine picks up where the bot left off instead of re-reviewing.
+- **REST-only GitHub** (`gh_rest_only`), switched on automatically when GraphQL or `gh pr` is refused, as behind a cloud routine's proxy.
+- **Experimental routine mode:** `reviewer-bot routine next` / `routine submit` plus a committed `reviewer-bot-routine` skill let a scheduled Claude Code cloud task orchestrate the agents. See `docs/ROUTINES.md`.
+- The review is split into prepare / complete, so a held or routine review concludes without re-running Claude.
+
 ## 0.5.0
 
 - **Plugins.** Folders in `plugins/` (team) or `~/.config/reviewer-bot/plugins/` (personal) bundle config fragments (`[[skills]]` appended), Claude review agents, Python hooks (`filter_prs`, `plan_tests`, `select_skills`, `prompt_extra`, `verdict`, `before_post`, `after_review`) and app key actions. Failures are isolated. `reviewer-bot plugins` lists them, and `plugins new <name>` scaffolds one.

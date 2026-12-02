@@ -84,6 +84,7 @@ def build_payload(
     request_changes_event: str = REQUEST_CHANGES,
     inline_comments: bool = True,
     min_comment_severity: str = "nit",
+    state: dict | None = None,
 ) -> dict:
     """GitHub review payload. Findings on a line the diff shows become inline
     comments; the rest go in the body, since GitHub rejects the whole review
@@ -130,6 +131,8 @@ def build_payload(
         )
     if signature:
         parts.append(signature)
+    if state:
+        parts.append(encode_state(state))
     event = approve_event if verdict.event == APPROVE else request_changes_event
     return {"commit_id": sha, "event": event, "body": "\n\n".join(parts), "comments": inline}
 
@@ -153,6 +156,34 @@ def tests_section(tests: dict) -> str:
         detail = su.get("details", "").replace("|", "\\|").replace("\n", " ")
         rows.append(f"| {ICON.get(su.get('status'), '')} | {su['kind']} | {specs} | {detail} |")
     return head + "\n\n" + "\n".join(rows)
+
+
+STATE_PREFIX = "<!-- reviewer-bot-state:"
+
+
+def encode_state(state: dict) -> str:
+    """What the bot reviewed, hidden in its own GitHub review, so a fresh
+    machine (a routine, a new laptop) knows where it left off. Base64 keeps
+    any `--` in the JSON from closing the HTML comment."""
+    import base64
+    import json
+
+    blob = base64.b64encode(json.dumps(state, separators=(",", ":")).encode()).decode()
+    return f"{STATE_PREFIX}{blob} -->"
+
+
+def decode_state(body: str) -> dict | None:
+    import base64
+    import json
+
+    i = body.rfind(STATE_PREFIX)
+    if i < 0:
+        return None
+    j = body.find(" -->", i)
+    try:
+        return json.loads(base64.b64decode(body[i + len(STATE_PREFIX) : j]))
+    except (ValueError, TypeError):
+        return None
 
 
 def payload_without_inline(payload: dict) -> dict:

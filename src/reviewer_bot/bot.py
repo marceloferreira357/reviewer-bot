@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
-from . import claude_runner, compat, decide, diffutil, plugins, testplan, workspace
+from . import ci, claude_runner, compat, decide, diffutil, plugins, testplan, workspace
 from .config import Config, SkillConfig
 from .db import DB
 from .github import GhError, GitHub, diff_too_large
@@ -90,6 +90,9 @@ class Reporter:
         body: str,
     ) -> None:
         log.info("%s%s on %s ($%s) %s", "[dry-run] " if dry_run else "", event, url, cost, review_url or "")
+
+    def review_held(self, url: str, msg: str) -> None:
+        log.info("%s: %s", url, msg)
 
     def review_failed(self, url: str, error: str, attempts: int, parked: bool) -> None:
         log.error("review of %s failed (attempt %d%s): %s", url, attempts, ", parked" if parked else "", error)
@@ -173,6 +176,14 @@ def in_active_window(cfg: Config, now: datetime | None = None) -> bool:
     return True
 
 
+def _minutes_since(iso: str) -> float:
+    try:
+        then = datetime.fromisoformat(iso)
+    except ValueError:
+        return 0.0
+    return (datetime.now(UTC) - then).total_seconds() / 60
+
+
 def spent_today(db: DB) -> float:
     midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     return db.cost_since(midnight.astimezone(UTC).isoformat(timespec="seconds"))
@@ -209,6 +220,7 @@ class Bot:
             requested.add(p["url"])
             if self.db.add_if_new(p["url"], p["repo"], p["number"], p["title"], p["author"]):
                 self.r.discovered(p["url"], p["title"], p["author"])
+                self._restore_from_github(p)
             else:
                 row = self.db.get(p["url"])
                 # Re-requested after the request was removed: start over. Not
@@ -217,6 +229,45 @@ class Bot:
                 if row["status"] == "dropped":
                     self.db.update(p["url"], status="pending", attempts=0, last_error=None)
         return requested
+
+    def _restore_from_github(self, p: dict) -> None:
+        """A PR this machine has never seen: if the bot already reviewed it from
+        elsewhere (a routine, another laptop), pick up that state instead of
+        paying for the same review again. One REST call, no tokens."""
+        if not self.cfg.posting.embed_state:
+            return
+        try:
+            review = self.gh.my_last_review(p["repo"], p["number"])
+        except Exception as e:  # restoring is an optimisation; never fail discovery
+            log.debug("state restore failed for %s: %s", p["url"], e)
+            return
+        state = decide.decode_state(review["body"]) if review else None
+        if not state or not state.get("sha"):
+            return
+        row = self.db.get(p["url"])
+        verdict = state.get("verdict", "")
+        self.db.add_review(
+            pr_id=row["id"],
+            sha=state["sha"],
+            kind="restored",
+            verdict=verdict or "APPROVE",
+            posted=True,
+            review_url=review.get("html_url"),
+            summary="(restored from the bot's earlier GitHub review)",
+            findings=state.get("findings", []),
+            tests={},
+            cost_usd=0.0,
+            duration_s=0.0,
+        )
+        self.db.update(
+            p["url"],
+            status="approved" if verdict == decide.APPROVE else "changes_requested",
+            last_reviewed_sha=state["sha"],
+            last_reviewed_diff_hash=state.get("diff"),
+            last_file_hashes=json.dumps(state.get("files") or {}),
+            last_review_url=review.get("html_url"),
+        )
+        self.r.note(f"{p['repo']}#{p['number']}: picked up the bot's earlier review of {state['sha'][:9]} from GitHub")
 
     def plan(self, requested: set[str]) -> list[str]:
         """Refresh every watched PR and return the URLs that need a review.
@@ -251,6 +302,27 @@ class Bot:
                 continue
             self.db.update(url, title=pr.title, head_sha=pr.head_sha, base_ref=pr.base_ref)
 
+            if row["status"] == "awaiting_ci" and pr.head_sha == row["last_reviewed_sha"]:
+                # Agents done, CI wasn't: poll it (free) and post when it's finished.
+                try:
+                    ci_res = self.ci_result(pr)
+                except GhError as e:
+                    self.r.note(f"could not read CI for {url}: {e}")
+                    continue
+                held = self.db.last_review(row["id"])
+                waited = _minutes_since(held["created_at"]) if held else 0.0
+                timed_out = waited >= self.cfg.tests.ci_wait_minutes
+                if ci_res.state != "pending" or timed_out:
+                    try:
+                        self._finalize_held(row, pr, ci_res, timed_out=ci_res.state == "pending")
+                    except Exception as e:
+                        log.exception("finalizing %s failed", url)
+                        self.db.update(url, status="error", last_error=str(e)[:4000])
+                continue
+            if row["status"] == "awaiting_ci":
+                # The author pushed while we waited for CI: review the new code.
+                need_diff.append((row, pr, "content"))
+                continue
             if row["status"] == "skipped":
                 # Too large last time: re-measure (no tokens). Reviewed once it
                 # fits, or when you ask for it explicitly (R).
@@ -336,6 +408,27 @@ class Bot:
             self.r.review_failed(url, str(e), attempts, parked)
 
     def _review(self, row, force: bool = False) -> None:
+        prep = self._prepare(row, force)
+        if prep is None:
+            return
+        url, pr, skills = row["url"], prep["pr"], prep["skills"]
+        self.r.review_started(
+            url, pr.title, pr.head_sha, prep["meta"]["kind"], [s.name for s in skills], prep["plan_kinds"]
+        )
+        with self.checkout(self.cfg, self.cfg.gh_bin, pr.repo, pr.number, pr.head_sha, pr.base_ref) as path:
+            result = self.runner(
+                self.claude_for(prep["size"]),
+                prep["prompt"],
+                path,
+                plugin_dirs=self.cfg.plugin_dirs,
+                on_activity=lambda a: self.r.activity(url, a),
+            )
+        prep["meta"].update(cost=result.cost_usd, duration=result.duration_s, session=result.session_id)
+        self._complete(row, prep, result.output)
+
+    def _prepare(self, row, force: bool = False) -> dict | None:
+        """Everything before the agents run: free, deterministic, no Claude.
+        None means the PR was skipped (too large)."""
         url = row["url"]
         pr = self.gh.pr(url)
         diff = self.diff(pr)
@@ -384,7 +477,8 @@ class Bot:
         )
         plan = self.hooks.transform("plan_tests", plan, ctx)
 
-        testing = self.cfg.tests.enabled and not plan.empty
+        mode = self.cfg.tests.mode
+        testing = mode == "local" and not plan.empty
         skills = select_skills(self.cfg.skills, pr.repo, changed, bool(prev_sha), has_test_plan=testing)
         skills = self.hooks.transform("select_skills", skills, ctx)
         if not any(s.required for s in skills):
@@ -406,8 +500,10 @@ class Bot:
             "plan_file": plan_file.as_posix(),
         }
         skill_calls = [(s.name, s.args.format(**fmt)) for s in skills]
-        if not self.cfg.tests.enabled:
-            no_tests = "tests disabled in config"
+        if mode == "off":
+            no_tests = "tests are off for this bot"
+        elif mode == "ci":
+            no_tests = "test results come from the PR's own CI checks"
         elif plan.empty:
             no_tests = plan.note or "no test kind applies to the changed files"
         else:
@@ -433,22 +529,109 @@ class Bot:
             previous=previous,
             no_tests_reason=no_tests,
         )
-        self.r.review_started(url, pr.title, pr.head_sha, kind, [s.name for s in skills], list(plan.kinds))
-        with self.checkout(self.cfg, self.cfg.gh_bin, pr.repo, pr.number, pr.head_sha, pr.base_ref) as path:
-            result = self.runner(
-                self.claude_for(size),
-                prompt,
-                path,
-                plugin_dirs=self.cfg.plugin_dirs,
-                on_activity=lambda a: self.r.activity(url, a),
-            )
-        out = result.output
+        return {
+            "pr": pr,
+            "diff": diff,
+            "size": size,
+            "skills": skills,
+            "skill_calls": skill_calls,
+            "prompt": prompt,
+            "ctx": ctx,
+            "mode": mode,
+            "plan_kinds": list(plan.kinds),
+            "meta": {
+                "kind": kind,
+                "cost": None,
+                "duration": 0.0,
+                "session": None,
+                "previous": previous,
+                "diff_hash": diff_hash,
+                "hashes": hashes,
+            },
+        }
+
+    def _complete(self, row, prep: dict, out: dict) -> None:
+        """Everything after the agents: required-agent check, CI, verdict, post."""
+        pr, skills, meta, ctx = prep["pr"], prep["skills"], prep["meta"], prep["ctx"]
         missing = claude_runner.missing_required(out, [s.name for s in skills if s.required])
         if missing:
             raise claude_runner.ClaudeError(
                 f"required skill(s) did not run: {', '.join(missing)}; not posting a review without them"
             )
 
+        if prep["mode"] == "ci":
+            ci_res = self.ci_result(pr)
+            if ci_res.state == "pending":
+                self._hold_for_ci(row, pr, out, meta, ci_res)
+                return
+            out["tests"] = ci_res.as_tests()
+        self._conclude(row, pr, prep["diff"], out, meta, ctx)
+
+    # ------------------------------------------------------------------- CI
+    def ci_result(self, pr):
+        runs, statuses = self.gh.ci(pr.repo, pr.head_sha)
+        return ci.summarize(runs, statuses, self.cfg.tests.ci_ignore)
+
+    def _hold_for_ci(self, row, pr, out: dict, meta: dict, ci_res) -> None:
+        """The agents are done but CI isn't: keep the review, post it when CI
+        finishes. Waiting costs no tokens (a GitHub call per check)."""
+        self.db.add_review(
+            pr_id=row["id"],
+            sha=pr.head_sha,
+            kind=meta["kind"],
+            verdict="AWAITING_CI",
+            posted=False,
+            review_url=None,
+            summary=out.get("summary", ""),
+            findings=out.get("findings", []),
+            tests={},
+            cost_usd=meta["cost"],
+            duration_s=meta["duration"],
+            session_id=meta["session"],
+            skills=out.get("skills_run", []),
+            output={"out": out, "meta": {**meta, "cost": 0}},
+        )
+        self.db.update(
+            row["url"],
+            status="awaiting_ci",
+            last_reviewed_sha=pr.head_sha,
+            last_reviewed_diff_hash=meta["diff_hash"],
+            last_file_hashes=json.dumps(meta["hashes"]),
+            attempts=0,
+            last_error=None,
+        )
+        self.r.review_held(row["url"], f"{ci_res.details}; the review posts when CI finishes")
+
+    def _finalize_held(self, row, pr, ci_res, timed_out: bool) -> None:
+        held = self.db.last_review(row["id"])
+        stored = json.loads(held["output_json"] or "{}")
+        if not stored:
+            self.db.update(row["url"], status="error", last_error="held review lost its stored result")
+            return
+        out, meta = stored["out"], stored["meta"]
+        tests = ci_res.as_tests()
+        if timed_out:
+            tests["status"] = "not_run"
+            tests["details"] = f"{ci_res.details} after {self.cfg.tests.ci_wait_minutes:g} min; posted without it"
+        out["tests"] = tests
+        ctx = plugins.Context(
+            cfg=self.cfg,
+            repo=pr.repo,
+            number=pr.number,
+            url=pr.url,
+            title=pr.title,
+            author=pr.author,
+            changed_files=list(meta["hashes"]),
+            dry_run=self.cfg.dry_run,
+        )
+        self.r.note(f"{pr.repo}#{pr.number}: {ci_res.details}; concluding the held review")
+        self._conclude(row, pr, self.diff(pr), out, meta, ctx)
+
+    # --------------------------------------------------------------- verdict
+    def _conclude(self, row, pr, diff: str, out: dict, meta: dict, ctx) -> None:
+        """Decide, post (unless dry run) and record. Runs right after the agents,
+        or later from a stored result when CI finishes: no second Claude run."""
+        url, previous = pr.url, meta["previous"]
         v = self.cfg.verdict
         verdict = decide.decide(
             out,
@@ -459,6 +642,24 @@ class Bot:
         )
         verdict = self.hooks.transform("verdict", verdict, out, ctx)
         p = self.cfg.posting
+        # Unresolved previous findings carry into the next re-review's context.
+        carried = [
+            previous[x["id"]]
+            for x in out.get("previous_findings", []) or []
+            if not x.get("resolved") and isinstance(x.get("id"), int) and 0 <= x["id"] < len(previous)
+        ]
+        findings = carried + out.get("findings", [])
+        state = None
+        if p.embed_state:
+            state = {
+                "sha": pr.head_sha,
+                "diff": meta["diff_hash"],
+                "verdict": verdict.event,
+                "files": meta["hashes"] if len(meta["hashes"]) <= 300 else {},
+                "findings": [
+                    {k: f.get(k) for k in ("severity", "file", "line", "summary", "source")} for f in findings
+                ][:60],
+            }
         payload = decide.build_payload(
             sha=pr.head_sha,
             output=out,
@@ -470,39 +671,34 @@ class Bot:
             request_changes_event=p.request_changes_event,
             inline_comments=p.inline_comments,
             min_comment_severity=p.min_comment_severity,
+            state=state,
         )
         payload = self.hooks.transform("before_post", payload, ctx)
 
         review_url = None if self.cfg.dry_run else self._post(pr.repo, pr.number, payload)
-
-        # Unresolved previous findings carry into the next re-review's context.
-        carried = [
-            previous[x["id"]]
-            for x in out.get("previous_findings", []) or []
-            if not x.get("resolved") and isinstance(x.get("id"), int) and 0 <= x["id"] < len(previous)
-        ]
         self.db.add_review(
             pr_id=row["id"],
             sha=pr.head_sha,
-            kind=kind,
+            kind=meta["kind"],
             verdict=verdict.event,
             posted=not self.cfg.dry_run,
             review_url=review_url,
             summary=out.get("summary", ""),
-            findings=carried + out.get("findings", []),
+            findings=findings,
             tests=out.get("tests", {}),
-            cost_usd=result.cost_usd,
-            duration_s=result.duration_s,
-            session_id=result.session_id,
+            cost_usd=meta["cost"],
+            duration_s=meta["duration"],
+            session_id=meta["session"],
             skills=out.get("skills_run", []),
             payload=payload,
+            output={"out": out, "meta": meta},
         )
         self.db.update(
             url,
             status="approved" if verdict.event == decide.APPROVE else "changes_requested",
             last_reviewed_sha=pr.head_sha,
-            last_reviewed_diff_hash=diff_hash,
-            last_file_hashes=json.dumps(hashes),
+            last_reviewed_diff_hash=meta["diff_hash"],
+            last_file_hashes=json.dumps(meta["hashes"]),
             last_review_url=review_url,
             attempts=0,
             last_error=None,
@@ -520,7 +716,7 @@ class Bot:
                 "summary": out.get("summary", ""),
                 "review_url": review_url,
                 "posted": not self.cfg.dry_run,
-                "cost_usd": result.cost_usd,
+                "cost_usd": meta["cost"],
                 "payload": payload,
             },
             ctx,
@@ -529,7 +725,7 @@ class Bot:
             url,
             verdict.event,
             review_url,
-            result.cost_usd,
+            meta["cost"],
             out.get("findings", []),
             verdict.blocking,
             out.get("tests", {}),

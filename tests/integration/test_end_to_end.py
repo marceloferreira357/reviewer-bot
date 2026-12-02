@@ -41,7 +41,11 @@ def test_first_review_posts_request_changes_from_a_real_worktree(world):
     assert [c["line"] for c in p["comments"]] == [1, 1]  # both anchored on the diff
     assert "_(engineering)_" in p["comments"][1]["body"]  # source tag
     assert "elsewhere" in p["body"]  # outside the diff → body
-    assert p["body"].rstrip().endswith("sig")
+    assert "\n\nsig\n\n<!-- reviewer-bot-state:" in p["body"]  # signature, then the hidden state
+    from reviewer_bot.decide import decode_state
+
+    state = decode_state(p["body"])
+    assert state["sha"] == sha and state["verdict"] == "REQUEST_CHANGES" and state["findings"][0]["summary"]
 
     [call] = world.claude_calls()
     assert call["head"] == sha  # Claude saw the PR head

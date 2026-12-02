@@ -67,6 +67,11 @@ blockers are gone. Re-requested reviews are caught too.
 <tr>
 <td valign="top">
 
+**🔋 CI, local or off**<br>
+Choose where test results come from: run the planned suites **locally**, reuse
+the PR's own **CI checks** (nothing runs on your laptop, and a review waits for
+CI before posting), or **off**. Press `T` to switch.
+
 **🐘 Ready for big PRs**<br>
 Up to 20,000 lines of real changes. Lockfiles, snapshots and generated code
 are excluded, and whole-file deletions count as one line. Past GitHub's own
@@ -128,7 +133,8 @@ uv run reviewer-bot          # start the app (q to quit)
 your `gh` login, Claude Code, your clones folder, plugins and the data folder.
 
 It's an app you start yourself, not a background service. It checks GitHub
-when it starts and then every 45 minutes; press **`r`** to check now.
+when it starts and then every 45 minutes; press **`r`** to check now. Prefer
+the cloud? There's an experimental [routine mode](docs/ROUTINES.md).
 
 <a id="how-it-works"></a>
 
@@ -207,6 +213,11 @@ review of a real ~1,000-line PR (11 files) took about 5 minutes and cost about $
 | bootstrap, `package.json`, Docker, SST, CI | + smoke |
 | a spec file | that spec |
 
+Prefer your CI? With `[tests] mode = "ci"` (or `T` in the app, or `--tests ci`),
+nothing runs locally: the bot reads the PR's checks, holds a finished review
+while CI is still running, and posts it, without another Claude run, once CI is
+done. A red CI blocks like a failed suite. `mode = "off"` skips tests entirely.
+
 Each repo's exact commands live in `config.toml` (`[repos.<name>].test_commands`),
 so Claude never has to work out how to run a repo's tests. On a re-review,
 only the files changed since the last review are planned.
@@ -235,6 +246,7 @@ only the files changed since the last review are planned.
 | `p` | pause or resume automatic checks |
 | `m` | dry run ↔ live (asks first) |
 | `f` | filter: all · open · needs attention · done |
+| `T` | tests: local → ci → off |
 | `l` · `t` · `s` | zoom feed · theme · settings |
 | `h` | **help** · `q` quit |
 
@@ -321,6 +333,7 @@ uv run reviewer-bot chat repo#N        # resume that review's Claude session
 uv run reviewer-bot retry repo#N       # un-park a failed PR
 uv run reviewer-bot plugins [new name] # list plugins, or scaffold one
 uv run reviewer-bot config             # print and validate the merged configuration
+uv run reviewer-bot routine next|submit  # experimental: run as a Claude Code routine
 ```
 
 You can also ask Claude Code about the bot: open `claude` in this folder and
@@ -368,6 +381,7 @@ The top bar shows today's spend and the total; `status` prints it too.
 - **Your checkout is never touched.** Each review runs in a detached `git worktree` of your clone, with `node_modules` linked in (a junction on Windows). The link is removed before the worktree is.
 - **Safe by construction.** Only Python posts to GitHub; Claude's session is blocked from `gh pr review`, `gh api -X`, `git push` and `git commit`. A review is only posted if every required agent ran. Going live asks first.
 - **Fast.** One GraphQL call refreshes every watched PR, diffs are fetched concurrently, and SQLite runs in WAL mode. When GitHub rate-limits the bot, it backs off for 10 minutes.
+- **Remembers across machines.** Each posted review hides what was reviewed, so a new laptop or a cloud routine picks up where the bot left off instead of paying for the same review twice.
 - **Durable.** SQLite keeps every PR, verdict, finding, test result, cost and Claude session. The app re-reads it every few seconds, so what you see is always current.
 - **Tested.** Unit tests, plus integration tests that drive the real CLI and the real app (keys, mouse selection, agents view) against real git repos, with fake `gh` and `claude` executables speaking the real protocols. Opt-in live tests hit your real GitHub. CI runs on Linux, macOS and Windows.
 
@@ -381,6 +395,7 @@ The top bar shows today's spend and the total; `status` prints it too.
 | [Plugins & customising](docs/PLUGINS.md) | settings, plugins, hooks, app keys |
 | [Skills](docs/SKILLS.md) | the review agents; adding one or a house rule |
 | [Architecture](docs/ARCHITECTURE.md) | how it works and why |
+| [Routines](docs/ROUTINES.md) | experimental: run it as a scheduled Claude Code cloud task |
 | [Contributing](CONTRIBUTING.md) | dev setup, checks, conventions |
 | [Changelog](CHANGELOG.md) | what changed |
 | [License](LICENSE) | MIT |

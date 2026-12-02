@@ -39,7 +39,9 @@ Relative paths resolve against the directory the files are in.
 
 | Key | Default | |
 |---|---|---|
-| `enabled` | `true` | Run the tests that cover the change |
+| `mode` | `"local"` | `local` runs the planned suites here · `ci` uses the PR's own CI checks (nothing runs locally; a review waits for CI, then posts without another Claude run) · `off`. `T` in the app or `--tests` switches it |
+| `ci_ignore` | `["*coderabbit*"]` | CI checks that aren't tests, as globs |
+| `ci_wait_minutes` | `60` | In `ci` mode, how long a finished review waits for running CI before posting anyway |
 | `kinds` | all | Test kinds the bot may run: `unit` `integration` `e2e` `smoke` `regression` |
 | `max_spec_files_per_kind` | `5` | Spec files per kind, most relevant first |
 | `output_tail_lines` | `60` | Test output Claude reads per command; full logs are the biggest token cost |

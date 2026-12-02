@@ -39,7 +39,9 @@ def _setup_logging(cfg, verbose: bool = False) -> None:
 
 
 def _bot(cfg, db=None, gh=None) -> Bot:
-    return Bot(cfg, db or DB(cfg.db_path), gh or GitHub(cfg.gh_bin), reporter=ui.RichReporter())
+    return Bot(
+        cfg, db or DB(cfg.db_path), gh or GitHub(cfg.gh_bin, rest_only=cfg.gh_rest_only), reporter=ui.RichReporter()
+    )
 
 
 def _find(db: DB, ref: str):
@@ -100,7 +102,7 @@ def cmd_retry(cfg, args) -> int:
 
 def cmd_review(cfg, args) -> int:
     """Review one PR right now, whether or not it requests your review."""
-    gh = GitHub(cfg.gh_bin)
+    gh = GitHub(cfg.gh_bin, rest_only=cfg.gh_rest_only)
     pr = gh.pr(args.url)
     repo, number = parse_url(args.url)
     try:
@@ -120,7 +122,7 @@ def cmd_post(cfg, args) -> int:
     since it was reviewed: that verdict would be about old code."""
     import json as _json
 
-    db, gh = DB(cfg.db_path), GitHub(cfg.gh_bin)
+    db, gh = DB(cfg.db_path), GitHub(cfg.gh_bin, rest_only=cfg.gh_rest_only)
     row = _find(db, args.pr)
     if not row:
         ui.console.print(f"not tracked (or ambiguous): {args.pr}")
@@ -230,6 +232,43 @@ def _new_plugin(args) -> int:
     return 0
 
 
+def cmd_routine(cfg, args) -> int:
+    """EXPERIMENTAL: the two halves of a review for a Claude Code routine."""
+    from . import routine
+
+    try:
+        with cycle_lock(cfg):
+            bot = Bot(cfg, DB(cfg.db_path), GitHub(cfg.gh_bin, rest_only=cfg.gh_rest_only))
+            if args.action == "next":
+                requested = bot.discover()
+                for url in bot.plan(requested):
+                    task = routine.prepare_task(bot, url, config_mod.PROJECT_ROOT)
+                    if task is None:
+                        continue
+                    print(
+                        json.dumps(
+                            {
+                                "task": task["id"],
+                                "pr": task["url"],
+                                "prompt_file": task["prompt_file"],
+                                "next": f"Follow {task['prompt_file']}, then: uv run reviewer-bot "
+                                f"routine submit {task['id']}",
+                            }
+                        )
+                    )
+                    return 0
+                print(json.dumps({"task": None, "message": "NOTHING TO REVIEW"}))
+                return 0
+            if not args.task:
+                print("usage: reviewer-bot routine submit <task id>", file=sys.stderr)
+                return 2
+            print(json.dumps(routine.complete_task(bot, args.task)))
+            return 0
+    except CycleLocked as e:
+        print(json.dumps({"error": str(e)}))
+        return 1
+
+
 def cmd_chat(cfg, args) -> int:
     """Resume the Claude session that reviewed a PR, in the same checkout."""
     db = DB(cfg.db_path)
@@ -317,6 +356,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", type=Path, default=None, help="path to config.toml")
     p.add_argument("--dry-run", action="store_true", help="review but post nothing to GitHub")
     p.add_argument("--no-animation", action="store_true", help="skip the splash animation")
+    p.add_argument(
+        "--tests",
+        choices=["local", "ci", "off"],
+        help="where test results come from: run locally, use the PR's CI checks, or none",
+    )
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging to data/reviewer-bot.log")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("start", help="start the app (default)")
@@ -333,6 +377,9 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("action", nargs="?", choices=["list", "new"], default="list")
     pl.add_argument("name", nargs="?")
     pl.add_argument("--dir", help="where to create it (default: plugins/ in this repo)")
+    rt = sub.add_parser("routine", help="EXPERIMENTAL: run as a Claude Code routine (next / submit <task>)")
+    rt.add_argument("action", choices=["next", "submit"])
+    rt.add_argument("task", nargs="?")
     c = sub.add_parser("chat", help="resume the Claude session that reviewed a PR")
     c.add_argument("pr", help="URL, repo#N or #N")
     sub.add_parser("config", help="print and validate the configuration")
@@ -353,6 +400,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.posting.dry_run = True
     if args.no_animation:
         cfg.ui.animate_splash = False
+    if args.tests:
+        cfg.tests.mode = args.tests
     _setup_logging(cfg, args.verbose)
     handler = {
         None: cmd_start,
@@ -366,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
         "doctor": cmd_doctor,
         "post": cmd_post,
         "plugins": cmd_plugins,
+        "routine": cmd_routine,
     }[args.cmd]
     return handler(cfg, args)
 

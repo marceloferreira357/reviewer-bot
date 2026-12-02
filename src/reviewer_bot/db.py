@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-WATCHED = ("pending", "reviewing", "approved", "changes_requested", "error", "skipped")
+WATCHED = ("pending", "reviewing", "approved", "changes_requested", "error", "skipped", "awaiting_ci")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prs (
@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     session_id    TEXT,                   -- claude session, for `reviewer-bot chat`
     skills        TEXT,                   -- JSON list of skills that ran
     payload_json  TEXT,                   -- the GitHub review we posted / would post
+    output_json   TEXT,                   -- the agents' merged result: a held review concludes from it
     created_at    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS reviews_pr ON reviews(pr_id, id);
@@ -93,7 +94,7 @@ class DB:
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.executescript(SCHEMA)
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(reviews)")}
-        for col in ("session_id", "skills", "payload_json"):
+        for col in ("session_id", "skills", "payload_json", "output_json"):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE reviews ADD COLUMN {col} TEXT")
         pr_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(prs)")}
@@ -156,11 +157,12 @@ class DB:
         session_id: str | None = None,
         skills: list[str] | None = None,
         payload: dict | None = None,
+        output: dict | None = None,
     ) -> None:
         self.conn.execute(
-            "INSERT INTO reviews (pr_id, sha, kind, verdict, posted, review_url, summary,"
-            " findings_json, tests_json, cost_usd, duration_s, session_id, skills, payload_json, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO reviews (pr_id, sha, kind, verdict, posted, review_url, summary, findings_json,"
+            " tests_json, cost_usd, duration_s, session_id, skills, payload_json, output_json, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 pr_id,
                 sha,
@@ -176,6 +178,7 @@ class DB:
                 session_id,
                 json.dumps(skills or []),
                 json.dumps(payload) if payload else None,
+                json.dumps(output) if output else None,
                 now(),
             ),
         )

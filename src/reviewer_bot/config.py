@@ -94,6 +94,17 @@ class FiltersConfig:
 @dataclass
 class TestsConfig:
     __test__ = False  # not a pytest test class
+    # Where test results come from:
+    #   "local" run the planned suites on this machine (the run-tests agent)
+    #   "ci"    use the PR's own CI checks; nothing runs locally (battery-friendly)
+    #   "off"   no tests at all
+    mode: str = "local"
+    # CI checks that aren't tests (review bots, merge queues…), as globs.
+    ci_ignore: list[str] = field(default_factory=list)
+    # In "ci" mode, how long a finished review waits for running CI before
+    # it's posted anyway (with the CI result marked as not finished).
+    ci_wait_minutes: float = 60
+    # Deprecated alias: enabled = false is the same as mode = "off".
     enabled: bool = True
     # Kinds the bot may run. Which of them a PR actually gets is planned per PR
     # (testplan.py) from its changed files; on re-reviews, from the delta only.
@@ -122,6 +133,9 @@ class PostingConfig:
     # "nit" posts everything; "important" posts only blockers.
     min_comment_severity: str = "nit"
     signature: str = "_Automated review by reviewer-bot (Claude Code)._"
+    # Hide what was reviewed (commit, diff fingerprint, findings) in each posted
+    # review, so a fresh machine or a cloud routine knows where it left off.
+    embed_state: bool = True
 
 
 @dataclass
@@ -234,6 +248,9 @@ class Config:
     data_dir: Path
     checkouts_root: Path
     gh_bin: str = "gh"
+    # Use only GitHub's REST API (no GraphQL, no `gh pr`): needed behind a cloud
+    # routine's GitHub proxy. Also switches on by itself when GraphQL is refused.
+    gh_rest_only: bool = False
     plugin_dirs: list[Path] = field(default_factory=list)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     filters: FiltersConfig = field(default_factory=FiltersConfig)
@@ -324,6 +341,8 @@ def validate(cfg: Config) -> None:
 
     need(all(k in KINDS for k in t.kinds), f"tests.kinds must be from {KINDS}")
     need(t.max_spec_files_per_kind >= 1, "tests.max_spec_files_per_kind must be >= 1")
+    need(t.mode in ("local", "ci", "off"), 'tests.mode must be "local", "ci" or "off"')
+    need(t.ci_wait_minutes >= 0, "tests.ci_wait_minutes must be >= 0")
     need(t.output_tail_lines >= 10, "tests.output_tail_lines must be >= 10")
     for name, rc in cfg.repos.items():
         need(all(k in KINDS for k in rc.test_commands), f"repos.{name}.test_commands keys must be from {KINDS}")
@@ -439,6 +458,8 @@ def load(path: Path | None = None, use_local: bool = True) -> Config:
     }
     built = {name: _build(cls, raw.pop(name, {}), name) for name, cls in sections.items()}
     built["claude"].max_budget_usd = built["budget"].max_usd_per_review
+    if not built["tests"].enabled:  # the old switch still works
+        built["tests"].mode = "off"
     repos = {n: _build(RepoConfig, body, f"repos.{n}") for n, body in raw.pop("repos", {}).items()}
     for rc in repos.values():
         rc.test_commands = {k: v.strip() for k, v in rc.test_commands.items()}
@@ -448,7 +469,7 @@ def load(path: Path | None = None, use_local: bool = True) -> Config:
     keys = raw.pop("keys", {})
     if not isinstance(keys, dict) or not all(isinstance(v, str) for v in keys.values()):
         raise ConfigError('[keys] maps action names to keys, e.g. check_now = "c"')
-    top = {"data_dir", "checkouts_root", "gh_bin"}
+    top = {"data_dir", "checkouts_root", "gh_bin", "gh_rest_only"}
     unknown = sorted(set(raw) - top)
     if unknown:
         raise ConfigError(f"unknown top-level key(s): {', '.join(unknown)}")
@@ -456,6 +477,7 @@ def load(path: Path | None = None, use_local: bool = True) -> Config:
         data_dir=_path(raw.get("data_dir", "data"), base),
         checkouts_root=_path(raw.get("checkouts_root", "~/Developer"), base),
         gh_bin=raw.get("gh_bin", "gh"),
+        gh_rest_only=bool(raw.get("gh_rest_only", False)),
         plugin_dirs=plugin_dirs,
         repos=repos,
         skills=skills,

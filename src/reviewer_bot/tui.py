@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 import threading
 import time
@@ -96,6 +97,7 @@ STATUS = {
     "error": ("⚠", "error · will retry", WARN),
     "failed": ("⚠", "failed · press x", BAD),
     "skipped": ("⊘", "too large · press R", WARN),
+    "awaiting_ci": ("⏳", "waiting for CI", CLAY_LIGHT),
     "dropped": ("–", "dropped", MUTED),
     "merged": ("⇢", "merged", MUTED),
     "closed": ("×", "closed", MUTED),
@@ -214,7 +216,7 @@ def review_markdown(row, last) -> str:
     """The review as Markdown, ready to paste into Slack, Linear or a PR comment."""
     if last["payload_json"]:
         body = json.loads(last["payload_json"])["body"]
-        body = body.replace("<!-- reviewer-bot -->", "").strip()
+        body = re.sub(r"<!-- reviewer-bot[^>]*-->", "", body).strip()  # markers + hidden state
         comments = json.loads(last["payload_json"]).get("comments") or []
         if comments:
             body += "\n\n**Inline comments:**\n" + "\n".join(
@@ -549,6 +551,9 @@ class TuiReporter(Reporter):
     def review_failed(self, url, error, attempts, parked) -> None:
         self._ui(self.app.review_failed, url, error, attempts, parked)
 
+    def review_held(self, url, msg) -> None:
+        self._ui(self.app.review_held, url, msg)
+
     def cycle_finished(self, stats) -> None:
         self._ui(self.app.cycle_finished, stats)
 
@@ -573,6 +578,7 @@ class ReviewerApp(App):
         Binding("l", "zoom_feed", "Zoom feed", show=False, id="zoom_feed"),
         Binding("a", "zoom_agents", "Agents", show=False, id="zoom_agents"),
         Binding("t", "toggle_theme", "Theme", show=False, id="toggle_theme"),
+        Binding("T", "cycle_tests", "Tests", show=False, id="cycle_tests"),
         Binding("s", "settings", "Settings", show=False, id="settings"),
         Binding("j", "move(1)", show=False, id="move_down"),
         Binding("k", "move(-1)", show=False, id="move_up"),
@@ -844,6 +850,9 @@ class ReviewerApp(App):
         t.append(f"${self.cost_today:.2f}", style=BAD if cap and self.cost_today >= cap else "bold")
         t.append(f" / ${cap:g}" if cap else " / ∞", style=MUTED)
         t.append(f"   total ${self.cost_total:.2f}", style=MUTED)
+        mode = self.cfg.tests.mode
+        t.append("   🧪 ", style=MUTED)
+        t.append(mode, style={"local": CLAY_LIGHT, "ci": OK, "off": MUTED}.get(mode, MUTED))
         if self.filter_i:
             t.append(f"   ◆ {FILTERS[self.filter_i][0]}", style=CLAY_LIGHT)
         self.query_one("#topbar", Static).update(t)
@@ -1192,6 +1201,12 @@ class ReviewerApp(App):
         self.refresh_prs()
         self.render_running()
 
+    def review_held(self, url: str, msg: str) -> None:
+        self.active.pop(url, None)
+        self.feed_line(url, Text(f"⏳ agents done · {msg}", style=CLAY_LIGHT))
+        self.refresh_prs()
+        self.render_running()
+
     def review_failed(self, url, error, attempts, parked) -> None:
         self.active.pop(url, None)
         self.feed_line(
@@ -1387,6 +1402,19 @@ class ReviewerApp(App):
     def action_zoom_feed(self) -> None:
         self.screen.toggle_class("feed-zoom")
 
+    def action_cycle_tests(self) -> None:
+        """local → ci → off: e.g. ci on battery (nothing runs locally)."""
+        order = ["local", "ci", "off"]
+        t = self.cfg.tests
+        t.mode = order[(order.index(t.mode) + 1) % len(order)] if t.mode in order else "local"
+        what = {
+            "local": "run the planned suites on this machine",
+            "ci": "use each PR's CI checks; nothing runs locally",
+            "off": "no tests",
+        }[t.mode]
+        self.notify(f"Tests: {t.mode} ({what}). Applies to the next review.", title="🧪 Test mode", timeout=5)
+        self.render_topbar()
+
     def action_toggle_theme(self) -> None:
         order = ["claude", "claude-light"] + (["custom"] if self.cfg.ui.theme == "custom" else [])
         self.theme = order[(order.index(self.theme) + 1) % len(order)] if self.theme in order else "claude"
@@ -1539,5 +1567,5 @@ def make_app(cfg: Config, db: DB, gh: GitHub) -> ReviewerApp:
 
 
 def run(cfg: Config) -> int:
-    make_app(cfg, DB(cfg.db_path), GitHub(cfg.gh_bin)).run()
+    make_app(cfg, DB(cfg.db_path), GitHub(cfg.gh_bin, rest_only=cfg.gh_rest_only)).run()
     return 0
