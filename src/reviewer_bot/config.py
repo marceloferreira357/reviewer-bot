@@ -112,6 +112,10 @@ class TestsConfig:
     # In "ci" mode, how long a finished review waits for running CI before
     # it's posted anyway (with the CI result marked as not finished).
     ci_wait_minutes: float = 60
+    # In "local" mode, a repo that isn't set up on this machine (no clone with
+    # installed dependencies) uses its PR's CI results instead of reporting
+    # every test as not run.
+    fallback_to_ci: bool = True
     # Deprecated alias: enabled = false is the same as mode = "off".
     enabled: bool = True
     # Kinds the bot may run. Which of them a PR actually gets is planned per PR

@@ -78,6 +78,7 @@ class BotCycleTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         cfg = Config(data_dir=Path(self.tmp.name), checkouts_root=Path(self.tmp.name))
+        cfg.tests.fallback_to_ci = False  # these fakes test local mode
         self.db = DB(cfg.db_path)
         self.gh, self.claude = FakeGitHub(), FakeClaude()
         self.bot = Bot(cfg, self.db, self.gh, runner=self.claude, checkout=fake_checkout)

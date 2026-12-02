@@ -39,3 +39,19 @@ def test_link_and_unlink_never_touch_the_target(tmp_path):
 def test_notify_never_raises(monkeypatch):
     monkeypatch.setattr(compat.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no")))
     compat.notify("t", 'quote " and \\ backslash')
+
+
+def test_deps_installed_heuristic(tmp_path):
+    from reviewer_bot.workspace import deps_installed
+
+    assert deps_installed(tmp_path)  # no manifests: nothing to install
+    (tmp_path / "package.json").write_text("{}")
+    assert not deps_installed(tmp_path)
+    (tmp_path / "node_modules").mkdir()
+    assert deps_installed(tmp_path)
+    py = tmp_path / "py"
+    py.mkdir()
+    (py / "pyproject.toml").write_text("")
+    assert not deps_installed(py)
+    (py / ".venv").mkdir()
+    assert deps_installed(py)

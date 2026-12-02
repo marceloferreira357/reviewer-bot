@@ -100,6 +100,12 @@ def main(args):
             return 1
         if args[0] == "api" and "POST" not in args and args[1] not in ("user", "graphql"):
             return rest_get(st, args)
+        if args[:2] == ["repo", "clone"]:
+            import subprocess
+
+            origin = st["origins"][args[2]]
+            subprocess.run(["git", "clone", "-q", origin, args[3]], check=True)
+            return 0
         if args[:2] == ["api", "user"]:
             print(st["login"])
         elif args[:2] == ["search", "prs"] and st.get("search_error"):

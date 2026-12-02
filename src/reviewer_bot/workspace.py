@@ -110,6 +110,28 @@ def _node_modules_dirs(src_root: Path) -> list[Path]:
     return found
 
 
+def deps_installed(clone: Path) -> bool:
+    """Can tests run from this clone? Node projects need node_modules, Python
+    ones a virtualenv; a repo with neither manifest counts as ready."""
+    node = (clone / "package.json").exists()
+    python = any((clone / f).exists() for f in ("pyproject.toml", "requirements.txt", "setup.py"))
+    if node and not (clone / "node_modules").is_dir():
+        return False
+    has_venv = any((clone / v).is_dir() for v in (".venv", "venv", ".tox"))
+    return node or not python or has_venv
+
+
+def repo_ready(cfg: Config, repo: str) -> bool:
+    """Your own clone of `repo` exists and has its dependencies installed. Never
+    clones anything (that would cost minutes just to answer the question)."""
+    name = repo.split("/")[-1]
+    override = cfg.repo(repo).checkout
+    for c in ([Path(override).expanduser()] if override else []) + [cfg.checkouts_root / name]:
+        if (c / ".git").exists() and _origin_matches(c, repo):
+            return deps_installed(c)
+    return False
+
+
 def _link_node_modules(src_root: Path, dst_root: Path) -> list[Path]:
     linked: list[Path] = []
     for rel in _node_modules_dirs(src_root):

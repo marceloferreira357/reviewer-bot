@@ -176,3 +176,27 @@ def test_routine_next_and_submit(world, capsys):
 
     assert cli.main([*base, "routine", "next"]) == 0  # nothing left to do
     assert "NOTHING TO REVIEW" in capsys.readouterr().out
+
+
+def test_local_mode_falls_back_to_ci_for_repos_not_set_up_here(world):
+    """A repo with no clone of yours (or one without installed deps) uses its CI."""
+    world.write_config(WITH_TEST_AGENT)
+    sha = world.open_pr(7)
+    set_ci(world, sha, {"name": "build", "status": "completed", "conclusion": "failure"})
+    world.respond(7, {"output": review_output(skills=("code-review",))})
+    import shutil as _sh
+
+    _sh.rmtree(world.clone)  # you never cloned this repo
+    once(world)  # default mode: local
+    prompt = prompt_of(world.claude_calls()[0])
+    assert 'skill="review-agents:run-tests"' not in prompt
+    post = world.posted()[0]["payload"]
+    assert post["event"] == "REQUEST_CHANGES" and "ci tests fail" in post["body"]
+
+
+def test_local_mode_runs_tests_where_the_repo_is_set_up(world):
+    world.write_config(WITH_TEST_AGENT)
+    world.open_pr(7)
+    world.respond(7, {"output": review_output(skills=("code-review", "review-agents:run-tests"))})
+    once(world)  # the world's clone has node_modules
+    assert 'skill="review-agents:run-tests"' in prompt_of(world.claude_calls()[0])

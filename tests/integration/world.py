@@ -60,7 +60,10 @@ class World:
 
         self.gh_state = tmp / "gh.json"
         self.claude_state = tmp / "claude.json"
-        self._write(self.gh_state, {"login": "me", "search": [], "prs": {}, "diffs": {}, "posted": []})
+        self._write(
+            self.gh_state,
+            {"login": "me", "search": [], "prs": {}, "diffs": {}, "posted": [], "origins": {repo: str(self.origin)}},
+        )
         self._write(self.claude_state, {"responses": {}, "calls": []})
         monkeypatch.setenv("FAKE_GH_STATE", str(self.gh_state))
         monkeypatch.setenv("FAKE_CLAUDE_STATE", str(self.claude_state))

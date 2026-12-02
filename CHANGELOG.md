@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+- **Every repo gets test signal.** In `local` mode, a repo that isn't set up on this machine (no clone with installed dependencies) now uses its PR's CI results instead of reporting every test as not run (`[tests] fallback_to_ci = true`). Repos you have set up still test locally.
+
 ## 0.7.0
 
 - **Five new review agents** (in `review-agents`, each scoped to the files it's for): `performance`, `accessibility` (WCAG), `api-contract`, `dependencies` and `docs-drift`.

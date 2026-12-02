@@ -85,6 +85,9 @@ ci_ignore = ["*coderabbit*"]
 # In "ci" mode a finished review waits this long for running CI, then posts
 # anyway (saying CI hadn't finished). Waiting costs no tokens.
 ci_wait_minutes = 60
+# In "local" mode, a repo you haven't set up here (no clone with installed
+# dependencies) uses its PR's CI results instead of reporting tests as not run.
+fallback_to_ci = true
 # Test kinds the bot may run. Each PR gets only the kinds its changes call for
 # (planned in Python from the changed files, for free; on re-reviews, from the
 # files changed since the last review). Each repo's commands: [repos.*].

@@ -498,6 +498,9 @@ class Bot:
         plan = self.hooks.transform("plan_tests", plan, ctx)
 
         mode = self.cfg.tests.mode
+        if mode == "local" and self.cfg.tests.fallback_to_ci and not plan.empty and not self.repo_ready(pr.repo):
+            mode = "ci"
+            self.r.note(f"{pr.repo}: not set up on this machine (no clone with dependencies); using its CI results")
         testing = mode == "local" and not plan.empty
         skills = select_skills(self.cfg.skills, pr.repo, changed, bool(prev_sha), has_test_plan=testing)
         skills = self.hooks.transform("select_skills", skills, ctx)
@@ -589,6 +592,9 @@ class Bot:
         self._conclude(row, pr, prep["diff"], out, meta, ctx)
 
     # ------------------------------------------------------------------- CI
+    def repo_ready(self, repo: str) -> bool:
+        return workspace.repo_ready(self.cfg, repo)
+
     def ci_result(self, pr):
         runs, statuses = self.gh.ci(pr.repo, pr.head_sha)
         return ci.summarize(runs, statuses, self.cfg.tests.ci_ignore)
