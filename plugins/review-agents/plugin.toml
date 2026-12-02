@@ -1,0 +1,4 @@
+name = "review-agents"
+description = "Shared review agents: engineering practices, test gaps, the test runner and the regression checker."
+version = "1.0.0"
+enabled = true

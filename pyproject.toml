@@ -1,0 +1,43 @@
+[project]
+name = "reviewer-bot"
+version = "0.5.0"
+description = "A terminal app that reviews the GitHub PRs requesting your review with Claude Code, runs the tests, and approves or requests changes for you."
+requires-python = ">=3.12"
+dependencies = ["rich>=13.7", "textual>=1.0"]
+
+[project.scripts]
+reviewer-bot = "reviewer_bot.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reviewer_bot"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: talks to your real GitHub / Claude Code (opt-in)"]
+addopts = "-m 'not live' -q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["E731", "RUF001", "RUF002", "RUF003", "RUF012", "SIM105", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B011", "SIM117"]
+# Prompt and help text are prose; wrapping them would change what Claude and users read.
+"src/reviewer_bot/claude_runner.py" = ["E501"]
+"src/reviewer_bot/help.py" = ["E501"]
+"src/reviewer_bot/compat.py" = ["E501", "SIM115"]

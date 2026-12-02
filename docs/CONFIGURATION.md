@@ -1,0 +1,142 @@
+# Configuration
+
+There are two TOML files in the repo root. Both are optional and validated at
+startup; a typo or an out-of-range value stops the app with a message that
+names the key.
+
+| File | Committed | What goes in it |
+|---|---|---|
+| `config.toml` | yes | **Team defaults**: skills, per-repo test notes, budgets, posting style |
+| `config.local.toml` | no (gitignored) | **Your overrides**: where your clones are, dry run, model, hours |
+
+Tables merge key by key, and a value in `config.local.toml` wins.
+`uv run reviewer-bot init` writes a starter local file (see
+`config.local.example.toml`). `uv run reviewer-bot config` prints the merged
+result, and `s` in the app shows it too.
+
+Relative paths resolve against the directory the files are in.
+
+## Top level
+
+| Key | Default | |
+|---|---|---|
+| `data_dir` | `"data"` | SQLite DB, log, lock file, worktrees, fallback clones |
+| `checkouts_root` | `"~/Developer"` | Your clones live at `<checkouts_root>/<repo-name>`; worktrees are added to them |
+| `gh_bin` | `"gh"` | GitHub CLI executable |
+| `plugin_dirs` | `[]` | Claude Code plugins loaded into every review (`--plugin-dir`) |
+
+## `[schedule]`
+
+| Key | Default | |
+|---|---|---|
+| `poll_interval_minutes` | `45` | Time between automatic checks |
+| `active_hours` | `""` | `"08:30-19:00"` local time; overnight windows such as `"22:00-06:00"` work. `r` ignores it |
+| `active_days` | `[]` | `["mon","tue","wed","thu","fri"]`; empty means every day |
+| `max_reviews_per_cycle` | `3` | Reviews started per check; the rest queue for the next one |
+| `max_parallel_reviews` | `1` (team file: `2`) | Reviews running at the same time, 1–8 |
+
+## `[tests]`
+
+| Key | Default | |
+|---|---|---|
+| `enabled` | `true` | Run the tests that cover the change |
+| `kinds` | all | Test kinds the bot may run: `unit` `integration` `e2e` `smoke` `regression` |
+| `max_spec_files_per_kind` | `5` | Spec files per kind, most relevant first |
+| `output_tail_lines` | `60` | Test output Claude reads per command; full logs are the biggest token cost |
+| `workers` | `2` | Worker processes per test command (`--maxWorkers`, `pytest -n`), 1–16 |
+| `timeout_minutes` | `15` | Wall-clock budget for test runs in one review |
+| `block_on_not_run` | `false` | Request changes when the tests couldn't run at all |
+
+The worst-case CPU load is `max_parallel_reviews × workers` test processes.
+
+### Which tests a PR gets
+
+The kinds are planned **per PR, in Python, for free** (`testplan.py`), from
+the changed files:
+
+| Change | Kinds |
+|---|---|
+| Docs, images only | none |
+| Any source file | unit, regression (the existing specs of the callers) |
+| Migrations, SQL, ORM, repositories, queues, events, external clients | + integration |
+| Routes, controllers, resolvers, pages | + e2e |
+| Bootstrap, `package.json`, Docker, SST/serverless, tsconfig, env, CI | + smoke |
+| A spec file itself | that spec, in its kind |
+
+On a re-review, only the files changed **since the last review** are planned,
+so a one-line unit fix doesn't re-run e2e. Claude then picks the concrete
+specs, at most `max_spec_files_per_kind` per kind, and runs them with the
+repo's `test_commands`. If a prerequisite such as a database or credentials is
+missing, it checks once and reports that kind as *not run*, with the reason,
+instead of trying to set it up.
+On a laptop, `2 × 2` is a sensible ceiling.
+
+## `[filters]`
+
+| Key | Default | |
+|---|---|---|
+| `sources` | `["direct", "assigned"]` | Which PRs are yours: `direct` (review requested from you by name), `assigned` (you're an assignee), `team` (requested from a team you're in) |
+| `skip_drafts` | `true` | |
+| `repos_allow` / `repos_deny` | `[]` | Repo names or `owner/name` |
+| `authors_skip` | dependabot, renovate | |
+| `labels_skip` | `wip`, `do-not-review`, `no-bot-review` | Case-insensitive |
+| `max_changed_lines` | `20000` | Lines to review above which a PR waits for a human (`R` reviews it anyway). Generated files and whole-file deletions don't count. `0` = no limit. Past GitHub's ~20k-line diff limit the bot diffs your clone |
+| `ignore_paths` | lockfiles, snapshots, `dist/`, `*.min.*`, generated code | Not counted, not test-planned, excluded from what the agents read |
+| `re_review_after_approval` | `true` | Re-review an approved PR when new code lands |
+
+## `[posting]`
+
+| Key | Default | |
+|---|---|---|
+| `dry_run` | `false` | Record, don't post. Same as `--dry-run`, or `m` in the app |
+| `approve_event` | `"APPROVE"` | `"COMMENT"` keeps the final click for you |
+| `request_changes_event` | `"REQUEST_CHANGES"` | `"COMMENT"` for a softer bot |
+| `inline_comments` | `true` | Findings on diff lines become line comments |
+| `min_comment_severity` | `"nit"` | `"important"` posts blockers only |
+| `signature` | … | Appended to every review body |
+
+When a dry-run review is followed by going live, and the PR head hasn't moved,
+the stored review is posted as-is, without re-running Claude.
+
+## `[budget]`
+
+| Key | Default | |
+|---|---|---|
+| `max_usd_per_review` | `5.0` | Hard cap per Claude session (`--max-budget-usd`). `0` = none |
+| `max_usd_per_day` | `0` (∞) | No new reviews start after this today. `0` = unlimited, shown as `∞` |
+| `large_pr_lines` | `3000` | Above this many lines to review, a PR is "large" |
+| `max_usd_per_large_review` | `15.0` | Per-review cap for large PRs |
+| `large_pr_timeout_minutes` | `120` | Timeout for large PRs |
+| `max_attempts` | `3` | Errors in a row before a PR is parked as *failed* |
+
+## `[claude]`
+
+| Key | Default | |
+|---|---|---|
+| `bin` | `"claude"` | |
+| `model` / `fallback_model` | `""` | Empty means your Claude Code default |
+| `first_review_effort` | `"high"` | low · medium · high · xhigh · max |
+| `re_review_effort` | `"medium"` | Re-reviews focus on the delta, so they can be cheaper |
+| `timeout_minutes` | `60` | Kills a stuck session |
+| `strict_mcp` | `true` | Loads no MCP servers in reviews (saves tokens every turn) |
+| `permission_mode` | `"auto"` | Lets Claude run tests without prompts; GitHub writes and pushes stay blocked |
+
+## `[ui]`
+
+`animate_splash` · `desktop_notifications` (macOS, Linux `notify-send`,
+Windows toast) · `show_subagent_steps` · `reduced_motion` (turns off
+celebrations, row flashes, the typewriter and count-ups; spinners stay).
+
+## `[repos.<name>]`
+
+| Key | |
+|---|---|
+| `instructions` | Added to the prompt for this repo, such as how to run its tests and what never to run |
+| `checkout` | Your clone of this repo, if it isn't at `<checkouts_root>/<name>` |
+| `link_node_modules` | Reuse the clone's `node_modules` in the worktree (default `true`) |
+| `test_commands` | `{unit = "…", integration = "…", e2e = "…", smoke = "…", regression = "…"}`: how to run one spec of each kind here, used verbatim (no tokens spent working out the setup) |
+| `test_rules` | `[{paths = [globs], kinds = [...], reason = "…"}]`: extra planning rules for this repo |
+
+## `[[skills]]`
+
+See [SKILLS.md](SKILLS.md).

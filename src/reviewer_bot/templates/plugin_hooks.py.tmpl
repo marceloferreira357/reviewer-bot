@@ -1,0 +1,52 @@
+"""Hooks for the {name} reviewer-bot plugin.
+
+Delete any hook you don't need; every one is optional. `ctx` has: cfg, repo,
+number, url, title, author, changed_files, dry_run. Exceptions are caught and
+logged: a broken hook never breaks a review. Full reference: docs/PLUGINS.md.
+"""
+
+from reviewer_bot.plugins import Action
+
+
+def filter_prs(prs, ctx):
+    """Drop or reorder PRs before they're tracked. Each is a dict with url, repo,
+    number, title, author, is_draft, labels, source."""
+    return prs
+
+
+def plan_tests(plan, ctx):
+    """Add or remove test kinds, e.g. plan.add("e2e", "checkout flow changed")."""
+    return plan
+
+
+def select_skills(skills, ctx):
+    """Choose which review agents run for this PR."""
+    return skills
+
+
+def prompt_extra(ctx):
+    """Extra guidance for the orchestrator, e.g. team priorities for this repo."""
+    return ""
+
+
+def verdict(verdict, output, ctx):
+    """Change the decision. verdict.event is APPROVE or REQUEST_CHANGES;
+    verdict.blocking lists the reasons."""
+    return verdict
+
+
+def before_post(payload, ctx):
+    """Edit the GitHub review before it's posted: payload["body"], ["event"], ["comments"]."""
+    return payload
+
+
+def after_review(result, ctx):
+    """React to a finished review: result has verdict, findings, tests, review_url, cost_usd…"""
+
+
+def actions():
+    """Keys added to the app. Each runs on the selected PR."""
+    def hello(pr, review, app):
+        app.notify(f"{name}: selected {{pr['repo']}}#{{pr['number']}}" if pr else "{name}: no PR selected")
+
+    return [Action(key="ctrl+e", description="{name}", run=hello)]

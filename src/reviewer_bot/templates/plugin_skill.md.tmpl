@@ -1,0 +1,20 @@
+---
+name: {name}
+description: {name} review agent for reviewer-bot. Describe what it checks so Claude knows when it applies.
+context: fork
+agent: general-purpose
+---
+
+# {name}
+
+Args: the diff to review, as git arguments: a range, optionally with pathspecs.
+
+1. Get the diff by itself: `git diff <args>`.
+2. Check it for: <what this agent is responsible for>.
+3. Report only concrete problems in code this PR adds or changes.
+
+End with exactly one fenced JSON array, or the single word `(none)`:
+
+```json
+[{{"file": "path.ts", "line": 1, "severity": "important|nit", "summary": "…", "failure_scenario": "…"}}]
+```

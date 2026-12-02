@@ -1,0 +1,3 @@
+# Config fragments from a plugin merge into the bot's config.
+[prompt]
+extra_instructions = "Team priorities: money correctness first (cents vs dollars, rounding, currency), then data safety, then user-facing copy."

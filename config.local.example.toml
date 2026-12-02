@@ -1,0 +1,20 @@
+# Copy to config.local.toml (or run `uv run reviewer-bot init`) and adjust.
+# Anything from config.toml can be overridden here, key by key.
+
+# Where your clones live, as <checkouts_root>/<repo-name>.
+checkouts_root = "~/Developer"
+
+[posting]
+# Start in dry run until you trust the bot's verdicts; press m in the app to go live.
+dry_run = true
+
+# [claude]
+# model = "sonnet"
+
+# [schedule]
+# active_hours = "08:30-19:00"
+# active_days = ["mon", "tue", "wed", "thu", "fri"]
+# max_parallel_reviews = 1
+
+# [budget]
+# max_usd_per_day = 10.0

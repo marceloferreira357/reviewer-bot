@@ -1,0 +1,205 @@
+# reviewer-bot — TEAM configuration (committed).
+#
+# Put personal settings in config.local.toml next to this file (gitignored);
+# its values override these key by key. `uv run reviewer-bot init` creates it.
+# Relative paths resolve against this file's directory. Every key is optional;
+# `uv run reviewer-bot config` prints the effective values and validates them.
+
+# SQLite DB, log, lock file, PR worktrees and fallback clones live here.
+data_dir = "data"
+# Your existing clones, as <checkouts_root>/<repo-name>. The bot adds a throwaway
+# `git worktree` at the PR head to them (your working tree is never touched) and
+# symlinks their node_modules so tests run without an install. Repos with no clone
+# here are cloned into <data_dir>/repos on first use.
+# Usually overridden per person in config.local.toml.
+checkouts_root = "~/Developer"
+gh_bin = "gh"
+# Extra Claude Code plugin folders loaded into every review session. Plugins
+# under plugins/ (reviewer-bot plugins) are found and loaded automatically.
+plugin_dirs = []
+
+# reviewer-bot plugins: config + review agents + Python hooks + app keys.
+# Found in plugins/ and ~/.config/reviewer-bot/plugins/. docs/PLUGINS.md.
+[plugins]
+paths = []
+disabled = []
+
+[schedule]
+poll_interval_minutes = 45
+# Only check GitHub inside these hours (local time). "" = around the clock.
+active_hours = ""
+# Only on these days. [] = every day. e.g. ["mon", "tue", "wed", "thu", "fri"]
+active_days = []
+# Reviews started per check; the rest wait for the next check.
+max_reviews_per_cycle = 3
+# Reviews that run at the same time. Each one is a Claude session plus its own
+# test runs, so 2 already doubles CPU load while tests run. 1..8.
+max_parallel_reviews = 2
+
+[filters]
+# Which PRs are yours to review:
+#   "direct"   review requested from you by name
+#   "assigned" you're an assignee
+#   "team"     requested from a team you're in (off: those are everyone's)
+sources = ["direct", "assigned"]
+skip_drafts = true
+# Only these repos (name or owner/name). [] = all.
+repos_allow = []
+repos_deny = []
+authors_skip = ["dependabot[bot]", "renovate[bot]"]
+# A PR with any of these labels is left for a human.
+labels_skip = ["wip", "do-not-review", "no-bot-review"]
+# Lines to review above which a PR is left for a human (0 = no limit). Generated
+# files and whole-file deletions don't count. `R` in the app always reviews.
+# Past ~20,000 lines GitHub stops serving the diff; the bot then diffs your clone.
+max_changed_lines = 20000
+# Generated / vendored files: not counted, not test-planned, and excluded from
+# the diff the skills read. The biggest token saver on large PRs.
+ignore_paths = [
+  "**/package-lock.json", "**/yarn.lock", "**/pnpm-lock.yaml", "**/uv.lock", "**/poetry.lock",
+  "**/Cargo.lock", "**/go.sum", "**/composer.lock", "**/Gemfile.lock",
+  "**/__snapshots__/**", "**/*.snap", "**/dist/**", "**/build/**", "**/vendor/**",
+  "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.generated.*", "**/generated/**", "**/__generated__/**",
+]
+# Re-review a PR we already approved when its author pushes new code.
+re_review_after_approval = true
+
+[tests]
+enabled = true
+# Test kinds the bot may run. Each PR gets only the kinds its changes call for
+# (planned in Python from the changed files, for free; on re-reviews, from the
+# files changed since the last review). Each repo's commands: [repos.*].
+kinds = ["unit", "integration", "e2e", "smoke", "regression"]
+# Spec files per kind, most relevant first.
+max_spec_files_per_kind = 5
+# Lines of test output Claude reads per command (failures + summary). Full
+# logs are the biggest token cost of a review.
+output_tail_lines = 60
+# Worker processes per test command (jest/vitest --maxWorkers, pytest -n).
+# Multiplied by schedule.max_parallel_reviews for the worst case.
+workers = 2
+# Wall-clock budget for all test runs in one review.
+timeout_minutes = 15
+# Request changes when the tests could not run at all (no DB, no AWS creds...).
+block_on_not_run = false
+
+[posting]
+# true = review and record, but post nothing. Held reviews are posted later,
+# without re-running Claude, once you run live and the PR head hasn't moved.
+dry_run = false
+# "APPROVE", or "COMMENT" to keep the final click for yourself.
+approve_event = "APPROVE"
+# "REQUEST_CHANGES", or "COMMENT" for a softer bot.
+request_changes_event = "REQUEST_CHANGES"
+inline_comments = true
+# "nit" posts every finding; "important" posts only the blockers.
+min_comment_severity = "nit"
+signature = "_Automated review by reviewer-bot (Claude Code)._"
+
+[budget]
+# Hard cap per review session (claude --max-budget-usd). 0 = none.
+max_usd_per_review = 5.0
+# PRs with more lines to review than this are "large": they get the bigger cap
+# and timeout, so a big review isn't cut off half-way. Small PRs stay cheap.
+large_pr_lines = 3000
+max_usd_per_large_review = 15.0
+large_pr_timeout_minutes = 120
+# No new reviews start once today's spend reaches this. 0 = unlimited, shown as ∞.
+max_usd_per_day = 0      # 0 = unlimited (∞)
+# Errors in a row before a PR is parked as `failed` (`reviewer-bot retry` un-parks).
+max_attempts = 3
+
+[claude]
+bin = "claude"
+# "" = your Claude Code default.
+model = ""
+fallback_model = ""
+# Effort for code-review. Re-reviews only check the delta plus our previous
+# findings, so they run one notch lower to save tokens.
+first_review_effort = "high"
+re_review_effort = "medium"
+timeout_minutes = 60
+# Load no MCP servers in review sessions; their tool lists cost tokens every turn.
+strict_mcp = true
+# "auto" lets Claude run tests without prompts. GitHub writes and pushes stay
+# blocked by DISALLOWED in claude_runner.py.
+permission_mode = "auto"
+
+# How the bot decides. A plugin's `verdict` hook can refine this further.
+[verdict]
+# Finding severities that request changes: important · pre_existing · nit.
+blocking_severities = ["important"]
+# A test suite the PR broke requests changes.
+block_on_test_failures = true
+
+# Team-wide guidance added to every review (plugins can add more per PR).
+[prompt]
+extra_instructions = ""
+
+# Remap any key by its action name (see docs/PLUGINS.md), e.g. check_now = "c".
+[keys]
+
+[ui]
+# claude · claude-light · custom (built from `colors`, e.g. { primary = "#4F8CFF" })
+theme = "claude"
+animate_splash = true
+# macOS notification when a review is posted or fails.
+desktop_notifications = true
+# Show each step inside a skill's subagent, not just the skill starts.
+show_subagent_steps = true
+# true = no celebrations, row flashes, typewriter or count-ups (spinners stay).
+reduced_motion = false
+
+# ---------------------------------------------------------------------------
+# Per-repo notes appended to the review prompt. Key = repo name or owner/name.
+
+# [repos.my-monorepo]
+# instructions = """
+# Never run the whole test suite: one spec file per command.
+# Integration specs need the local test database; without it, report not_run."""
+# test_commands.unit = "cd packages/<pkg> && npx jest --maxWorkers=2 {spec}"
+# test_commands.integration = "cd packages/<pkg> && npx jest -c jest.integration.json --runInBand {spec}"
+# test_commands.e2e = "npx playwright test {spec} --workers=2"
+# test_commands.smoke = "npx tsc --noEmit -p packages/<pkg>"
+# test_rules = [
+#   { paths = ["e2e/**"], kinds = ["e2e", "smoke"], reason = "the e2e suite itself changed" },
+# ]
+
+# ---------------------------------------------------------------------------
+# Review agents. Each review is one orchestrator session that launches every
+# applicable agent below IN PARALLEL (Skill tool), then merges their results.
+# Python picks which ones apply from the PR's changed files BEFORE Claude
+# starts, so an agent that doesn't apply costs nothing. Test logs and grep
+# output stay inside each agent's own context, never the orchestrator's.
+#   args:          {target} {url} {effort} {base_ref} {number}
+#                  {target} = the PR as a local git range (origin/<base>...HEAD,
+#                  generated files excluded): no GitHub diff-size limit
+#   paths:         globs over changed files; [] = any change
+#   repos:         repo names; [] = every repo
+#   on_re_review:  also run when re-reviewing after a push
+#   required:      refuse to post if this skill didn't run
+#   enabled:       false to switch a skill off without deleting it
+
+[[skills]]
+name = "code-review"
+args = "{effort} {target}"
+required = true
+
+# Built in. Only for PRs that touch auth, permissions, data access, secrets or
+# request handling.
+[[skills]]
+name = "security-review"
+args = "Review only the changes of pull request {url}: `git diff {target}`. The working tree is clean."
+paths = [
+  "**/*auth*", "**/*login*", "**/*session*", "**/*token*", "**/*secret*", "**/*password*",
+  "**/*permission*", "**/*guard*", "**/*policy*", "**/*role*", "**/*acl*",
+  "**/*.sql", "**/migrations/**", "**/prisma/**", "**/*repository*", "**/*query*",
+  "**/controllers/**", "**/*controller*", "**/*resolver*", "**/*middleware*", "**/routes/**",
+  "**/*upload*", "**/*webhook*", "**/*.env*", "**/serverless*", "**/sst.config*", "**/*iam*",
+]
+on_re_review = false
+
+# More agents come from plugins: plugins/review-agents adds engineering,
+# test-gaps, run-tests and regression-check. `reviewer-bot plugins` lists them.
+# Company-specific agents (house rules, …) belong in a private plugin in
+# ~/.config/reviewer-bot/plugins/, so they never land in this repo.

@@ -1,0 +1,79 @@
+# Review agents (skills)
+
+A review is one headless Claude Code **orchestrator** session. It launches the
+agents listed in `[[skills]]` through the Skill tool, **all in parallel**, and
+merges their findings. **Python decides which agents apply** from the PR's
+changed files before Claude starts, so an agent that doesn't apply costs
+nothing.
+
+| Agent | Source | Runs when |
+|---|---|---|
+| `code-review` | built into Claude Code | every review (required) |
+| `security-review` | built into Claude Code | changed paths match auth, permissions, SQL, migrations, secrets, controllers, webhooks… (first review only) |
+| `review-agents:engineering` | `plugins/review-agents` | code files changed (first review only) |
+| `review-agents:test-gaps` | `plugins/review-agents` | code files changed (first review only) |
+| `review-agents:run-tests` | `plugins/review-agents` | a test plan exists (required) |
+| `review-agents:regression-check` | `plugins/review-agents` | code files changed |
+
+## `[[skills]]` keys
+
+| Key | |
+|---|---|
+| `name` | Skill name; plugin skills are `plugin:skill` |
+| `args` | Argument string; placeholders `{target}` (the PR as a local git range) `{url}` `{effort}` `{base_ref}` `{number}` `{plan_file}` |
+| `paths` | Globs over changed files (`**/` also matches the repo root). Empty means any change |
+| `repos` | Repo names; empty means every repo |
+| `on_re_review` | Also run when re-reviewing after a push |
+| `required` | The review is refused (not posted) if this agent didn't run |
+| `only_with_test_plan` | Only when the PR has a test plan (the test runner) |
+| `enabled` | `false` switches it off |
+
+## Output contract
+
+Every agent must end with one fenced JSON array of findings, or `(none)`:
+
+```json
+[{"file": "path/from/repo/root.ts", "line": 42, "severity": "important",
+  "summary": "…", "failure_scenario": "…"}]
+```
+
+`severity` is `important` (blocks: request changes), `pre_existing` or `nit`.
+The orchestrator tags each finding with the agent that reported it, so the
+GitHub comment shows where it came from.
+
+## Your team's house rules
+
+The most valuable agent is usually one that knows **your** conventions: the
+rules your team learned from past incidents. Those rules are company
+knowledge, so put them in a **private plugin** outside this repo, in
+`~/.config/reviewer-bot/plugins/<company>/`:
+
+```sh
+uv run reviewer-bot plugins new acme --dir ~/.config/reviewer-bot/plugins
+```
+
+Then write `skills/house-rules/SKILL.md`. For each rule, give where it applies,
+what violates it, and **why** (the incident or PR it comes from). A rule
+without its reason gets misapplied. Keep each rule specific enough that a
+reviewer could point at the line that breaks it. Register the agent in the
+plugin's `config.toml`:
+
+```toml
+[[skills]]
+name = "acme:house-rules"
+args = "{target}"
+```
+
+The same private plugin is the right place for per-repo `[repos.<name>]` test
+commands and instructions.
+
+## Adding a shared agent
+
+1. Create `plugins/<plugin>/skills/<name>/SKILL.md` with frontmatter `name`,
+   `description`, `context: fork` and `agent: general-purpose`, then the
+   instructions, ending with the output contract above.
+2. Register it in the plugin's `config.toml` (`[[skills]]`, as above).
+3. Try it on a PR without posting: `uv run reviewer-bot --dry-run review <pr url>`.
+   You can also use it in your own sessions: `claude --plugin-dir plugins/<plugin>`.
+
+Built-in skills (`code-review`, `security-review`) need only step 2.

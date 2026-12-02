@@ -1,0 +1,31 @@
+# The review agents this plugin adds (appended to config.toml's [[skills]]).
+# Disable the whole set with [plugins] disabled = ["review-agents"].
+
+# Behaviour changes no test would catch. First review only.
+[[skills]]
+name = "review-agents:test-gaps"
+args = "{target}"
+paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py"]
+on_re_review = false
+
+# Runs the unit/integration/e2e/smoke/regression suites the bot planned for
+# this PR (the plan is a file, see testplan.py).
+[[skills]]
+name = "review-agents:run-tests"
+args = "{plan_file}"
+only_with_test_plan = true
+required = true
+
+# Callers outside the diff that the change breaks.
+[[skills]]
+name = "review-agents:regression-check"
+args = "{target}"
+paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.sql", "**/*.graphql"]
+
+# Engineering practices (compatibility, error handling, idempotency, data
+# safety, N+1, observability). First review only.
+[[skills]]
+name = "review-agents:engineering"
+args = "{target}"
+paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.sql"]
+on_re_review = false

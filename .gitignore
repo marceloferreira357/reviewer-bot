@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+data/
+config.local.toml
+.pytest_cache/
+.ruff_cache/
+dist/
+.DS_Store
+Thumbs.db

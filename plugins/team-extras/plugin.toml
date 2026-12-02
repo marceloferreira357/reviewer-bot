@@ -1,0 +1,5 @@
+name = "team-extras"
+description = "Example plugin: no auto-approval of migrations, billing emphasis, a JSONL review log, Slack/Linear copy keys."
+version = "1.0.0"
+# Off by default: an example of every hook. Set to true (or copy it) to use it.
+enabled = false

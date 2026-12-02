@@ -1,0 +1,653 @@
+"""One poll cycle: sync with GitHub (no tokens), then review only what changed.
+
+Claude runs only when:
+  - a PR that requests your review has never been reviewed by the bot, or
+  - a PR we reviewed has new code, meaning its diff content changed. A plain
+    rebase or a merge of the base branch leaves the content hash alone and is
+    skipped.
+Everything else (filters, active hours, budget, size limit, which skills apply,
+the verdict) is decided here in Python, before or after the Claude call.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import fnmatch
+import json
+import logging
+import threading
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import UTC, datetime
+
+from . import claude_runner, compat, decide, diffutil, plugins, testplan, workspace
+from .config import Config, SkillConfig
+from .db import DB
+from .github import GhError, GitHub, diff_too_large
+
+log = logging.getLogger(__name__)
+
+
+class CycleLocked(RuntimeError):
+    pass
+
+
+@contextmanager
+def cycle_lock(cfg: Config) -> Iterator[None]:
+    """A review can outlast the poll interval; never run two cycles at once,
+    including from a second terminal."""
+    lock = compat.FileLock(cfg.lock_path)
+    try:
+        lock.acquire()
+    except compat.LockHeld as e:
+        raise CycleLocked("another reviewer-bot is already running a check") from e
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+class Reporter:
+    """Hooks the UIs implement. The default just logs. Called from worker
+    threads when reviews run in parallel."""
+
+    def cycle_started(self) -> None:
+        log.info("checking GitHub")
+
+    def discovered(self, url: str, title: str, author: str) -> None:
+        log.info("new PR to review: %s (%s by %s)", url, title, author)
+
+    def note(self, msg: str) -> None:
+        log.info(msg)
+
+    def review_started(
+        self, url: str, title: str, sha: str, kind: str, skills: list[str], tests: list[str] | None = None
+    ) -> None:
+        log.info(
+            "reviewing %s @ %s (%s) with %s; tests: %s",
+            url,
+            sha[:9],
+            kind,
+            ", ".join(skills),
+            ", ".join(tests or []) or "none",
+        )
+
+    def activity(self, url: str, a: claude_runner.Activity) -> None:
+        log.debug("claude %s: %s %s", url, a.kind, a.text)
+
+    def review_finished(
+        self,
+        url: str,
+        event: str,
+        review_url: str | None,
+        cost: float | None,
+        findings: list[dict],
+        blocking: list[str],
+        tests: dict,
+        dry_run: bool,
+        body: str,
+    ) -> None:
+        log.info("%s%s on %s ($%s) %s", "[dry-run] " if dry_run else "", event, url, cost, review_url or "")
+
+    def review_failed(self, url: str, error: str, attempts: int, parked: bool) -> None:
+        log.error("review of %s failed (attempt %d%s): %s", url, attempts, ", parked" if parked else "", error)
+
+    def cycle_finished(self, stats: dict) -> None:
+        log.info("check done: %s", stats)
+
+
+# ---------------------------------------------------------------- pure rules
+def _matches(path: str, pattern: str) -> bool:
+    return fnmatch.fnmatch(path, pattern) or (pattern.startswith("**/") and fnmatch.fnmatch(path, pattern[3:]))
+
+
+def _in(repo: str, names: list[str]) -> bool:
+    return repo in names or repo.split("/")[-1] in names
+
+
+def select_skills(
+    skills: list[SkillConfig], repo: str, changed: list[str], re_review: bool, has_test_plan: bool = True
+) -> list[SkillConfig]:
+    """Which skills apply to this PR, decided in Python so skipped ones cost nothing."""
+    chosen = []
+    for s in skills:
+        if not s.enabled:
+            continue
+        if s.only_with_test_plan and not has_test_plan:
+            continue
+        if re_review and not s.on_re_review and not s.required:
+            continue
+        if s.repos and not _in(repo, s.repos):
+            continue
+        if s.paths and not any(_matches(f, p) for f in changed for p in s.paths):
+            continue
+        chosen.append(s)
+    return chosen
+
+
+def review_target(base_ref: str, changed: list[str], ignore: list[str]) -> str:
+    """What the skills diff: the PR as a local git range (no GitHub size limit),
+    with generated files that this PR touches excluded so Claude never reads a
+    40k-line lockfile. Only patterns that hit a changed file are added."""
+    target = f"origin/{base_ref}...HEAD"
+    hits = [g for g in ignore if any(_matches(f, g) for f in changed)]
+    if not hits:
+        return target
+    specs = " ".join(f"':(exclude,glob){g}'" for g in hits)
+    return f"{target} -- . {specs}"
+
+
+def skip_reason(cfg: Config, me: str, pr: dict) -> str | None:
+    """Why a review-requested PR is ignored, or None to track it."""
+    f = cfg.filters
+    if pr["author"] == me:
+        return "your own PR"
+    if pr["is_draft"] and f.skip_drafts:
+        return "draft"
+    if f.repos_allow and not _in(pr["repo"], f.repos_allow):
+        return "repo not in repos_allow"
+    if _in(pr["repo"], f.repos_deny):
+        return "repo in repos_deny"
+    if pr["author"] in f.authors_skip:
+        return f"author {pr['author']} in authors_skip"
+    labels = {name.lower() for name in pr.get("labels", [])}
+    hit = labels & {name.lower() for name in f.labels_skip}
+    if hit:
+        return f"label {sorted(hit)[0]}"
+    return None
+
+
+def in_active_window(cfg: Config, now: datetime | None = None) -> bool:
+    now = now or datetime.now()
+    s = cfg.schedule
+    if s.active_days and ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[now.weekday()] not in s.active_days:
+        return False
+    if s.active_hours:
+        start, end = s.active_hours.split("-")
+        hm = now.strftime("%H:%M")
+        if start <= end:
+            return start <= hm < end
+        return hm >= start or hm < end  # overnight window, e.g. 22:00-06:00
+    return True
+
+
+def spent_today(db: DB) -> float:
+    midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    return db.cost_since(midnight.astimezone(UTC).isoformat(timespec="seconds"))
+
+
+class Bot:
+    def __init__(
+        self,
+        cfg: Config,
+        db: DB,
+        gh: GitHub,
+        runner=claude_runner.run,
+        checkout=workspace.pr_checkout,
+        reporter: Reporter | None = None,
+    ):
+        self.cfg, self.db, self.gh = cfg, db, gh
+        self.runner = runner
+        self.checkout = checkout
+        self.r = reporter or Reporter()
+        self.hooks = cfg.hooks if isinstance(cfg.hooks, plugins.Hooks) else plugins.Hooks()
+        self._budget_lock = threading.Lock()
+
+    # ------------------------------------------------------------------ sync
+    def discover(self) -> set[str]:
+        me = self.gh.login()
+        requested = set()
+        found = self.gh.review_requested(self.cfg.filters.sources)
+        found = self.hooks.transform("filter_prs", found, plugins.Context(cfg=self.cfg, dry_run=self.cfg.dry_run))
+        for p in found:
+            reason = skip_reason(self.cfg, me, p)
+            if reason:
+                log.debug("ignoring %s: %s", p["url"], reason)
+                continue
+            requested.add(p["url"])
+            if self.db.add_if_new(p["url"], p["repo"], p["number"], p["title"], p["author"]):
+                self.r.discovered(p["url"], p["title"], p["author"])
+            else:
+                row = self.db.get(p["url"])
+                # Re-requested after the request was removed: start over. Not
+                # `failed`: that PR is still requested (we never posted), so
+                # resetting it here would retry it every check and burn tokens.
+                if row["status"] == "dropped":
+                    self.db.update(p["url"], status="pending", attempts=0, last_error=None)
+        return requested
+
+    def plan(self, requested: set[str]) -> list[str]:
+        """Refresh every watched PR and return the URLs that need a review.
+
+        One batched GraphQL query refreshes all watched PRs, and the diffs still
+        needed (only for PRs whose head moved, or that were too large) are
+        fetched concurrently. No Claude here."""
+        todo: list[str] = []
+        max_attempts = self.cfg.budget.max_attempts
+        rows = self.db.watched()
+        for row in rows:
+            if row["status"] == "reviewing":
+                # Left over from a crashed run (the lock guarantees no other run).
+                self.db.update(row["url"], status="error", last_error="interrupted mid-review")
+        rows = self.db.watched()
+        try:
+            fresh = self.gh.prs([r["url"] for r in rows]) if rows else {}
+        except GhError as e:
+            self.r.note(f"could not refresh PRs from GitHub: {e}")
+            return []
+
+        need_diff: list[tuple] = []  # (row, pr, why)
+        for row in rows:
+            url = row["url"]
+            pr = fresh.get(url)
+            if pr is None:
+                self.r.note(f"{url} is no longer reachable; skipping it this check")
+                continue
+            if pr.state != "OPEN":
+                self.db.update(url, status=pr.state.lower(), head_sha=pr.head_sha)
+                self.r.note(f"{pr.repo}#{pr.number} is {pr.state.lower()}; no longer watching")
+                continue
+            self.db.update(url, title=pr.title, head_sha=pr.head_sha, base_ref=pr.base_ref)
+
+            if row["status"] == "skipped":
+                # Too large last time: re-measure (no tokens). Reviewed once it
+                # fits, or when you ask for it explicitly (R).
+                need_diff.append((row, pr, "size"))
+                continue
+            if row["last_reviewed_sha"] is None:
+                if url not in requested:
+                    self.db.update(url, status="dropped")
+                    self.r.note(f"{pr.repo}#{pr.number}: review request removed before we reviewed it")
+                elif pr.is_draft and self.cfg.filters.skip_drafts:
+                    pass
+                elif row["status"] == "error" and row["attempts"] >= max_attempts:
+                    self.db.update(url, status="failed")
+                else:
+                    todo.append(url)
+                continue
+            if row["status"] == "error":
+                if row["attempts"] >= max_attempts:
+                    self.db.update(url, status="failed")
+                else:
+                    todo.append(url)
+                continue
+            if pr.head_sha == row["last_reviewed_sha"]:
+                self._post_held_review(row, pr)
+                continue
+            if row["status"] == "approved" and not self.cfg.filters.re_review_after_approval:
+                continue
+            if pr.is_draft and self.cfg.filters.skip_drafts:
+                continue
+            need_diff.append((row, pr, "content"))  # new commits: did the change content move?
+
+        def fetch(item):
+            pr = item[1]
+            try:
+                return item, self.diff(pr), None
+            except Exception as e:
+                return item, None, e
+
+        if need_diff:
+            with ThreadPoolExecutor(max_workers=min(4, len(need_diff)), thread_name_prefix="diff") as pool:
+                fetched = list(pool.map(fetch, need_diff))
+        else:
+            fetched = []
+        for (row, pr, why), diff, err in fetched:
+            url = row["url"]
+            if err is not None:
+                self.r.note(f"could not diff {url}: {err}")
+                continue
+            if why == "size":
+                size = diffutil.changed_line_count(diff, self.cfg.filters.ignore_paths)
+                if self._fits(size):
+                    todo.append(url)
+                else:
+                    self.db.update(url, last_error=self._too_large(size))
+                continue
+            if diffutil.content_hash(diff) == row["last_reviewed_diff_hash"]:
+                self.r.note(
+                    f"{pr.repo}#{pr.number}: new head {pr.head_sha[:9]} is a rebase/merge "
+                    "with the same changes; skipping"
+                )
+                self.db.update(url, last_reviewed_sha=pr.head_sha)
+                continue
+            self.r.note(f"{pr.repo}#{pr.number}: author pushed {pr.head_sha[:9]}; re-reviewing")
+            todo.append(url)
+        return todo
+
+    # ---------------------------------------------------------------- review
+    def over_budget(self) -> bool:
+        cap = self.cfg.budget.max_usd_per_day
+        return cap > 0 and spent_today(self.db) >= cap
+
+    def review(self, url: str, force: bool = False) -> None:
+        """`force` = a human asked for this review (R / `review`): no size limit."""
+        row = self.db.get(url)
+        self.db.update(url, status="reviewing")
+        try:
+            self._review(row, force=force)
+        except Exception as e:  # recorded, retried next check
+            attempts = row["attempts"] + 1
+            parked = attempts >= self.cfg.budget.max_attempts
+            self.db.update(url, status="failed" if parked else "error", attempts=attempts, last_error=str(e)[:4000])
+            log.debug("review failed", exc_info=True)
+            self.r.review_failed(url, str(e), attempts, parked)
+
+    def _review(self, row, force: bool = False) -> None:
+        url = row["url"]
+        pr = self.gh.pr(url)
+        diff = self.diff(pr)
+        diff_hash = diffutil.content_hash(diff)
+        ignore = self.cfg.filters.ignore_paths
+
+        size = diffutil.changed_line_count(diff, ignore)
+        if not force and not self._fits(size):
+            self.db.update(url, status="skipped", last_error=self._too_large(size))
+            self.r.note(
+                f"{pr.repo}#{pr.number}: {size} lines to review is over the "
+                f"{self.cfg.filters.max_changed_lines} limit; press R on it to review anyway"
+            )
+            return
+
+        prev_sha = row["last_reviewed_sha"]
+        previous: list[dict] = []
+        if prev_sha:
+            last = self.db.last_review(row["id"])
+            if last:
+                previous = json.loads(last["findings_json"])
+        kind = "re_review" if prev_sha else "initial"
+        c = self.cfg.claude
+        effort = c.re_review_effort if prev_sha else c.first_review_effort
+
+        all_changed = diffutil.changed_files(diff)
+        changed = diffutil.without_ignored(all_changed, ignore)
+        hashes = diffutil.file_hashes(diff)
+        # Re-reviews plan tests from what the author touched since our last
+        # review, not the whole PR: a one-line unit fix doesn't re-run e2e.
+        plan_files = changed
+        if prev_sha and row["last_file_hashes"]:
+            delta = diffutil.delta_files(json.loads(row["last_file_hashes"]), hashes)
+            plan_files = diffutil.without_ignored(delta, ignore) or changed
+        repo_cfg = self.cfg.repo(pr.repo)
+        plan = testplan.plan_tests(plan_files, self.cfg.tests.kinds, repo_cfg.test_rules)
+        ctx = plugins.Context(
+            cfg=self.cfg,
+            repo=pr.repo,
+            number=pr.number,
+            url=url,
+            title=pr.title,
+            author=pr.author,
+            changed_files=changed,
+            dry_run=self.cfg.dry_run,
+        )
+        plan = self.hooks.transform("plan_tests", plan, ctx)
+
+        testing = self.cfg.tests.enabled and not plan.empty
+        skills = select_skills(self.cfg.skills, pr.repo, changed, bool(prev_sha), has_test_plan=testing)
+        skills = self.hooks.transform("select_skills", skills, ctx)
+        if not any(s.required for s in skills):
+            raise RuntimeError("no required review skill applies to this PR")
+        target = review_target(pr.base_ref, all_changed, ignore)
+        # The run-tests agent reads its plan from a file outside the checkout.
+        plan_file = self.cfg.data_dir / "plans" / f"{pr.repo.replace('/', '__')}-pr{pr.number}.json"
+        plan_file.parent.mkdir(parents=True, exist_ok=True)
+        plan_file.write_text(
+            json.dumps(testplan.plan_document(plan, self.cfg.tests, repo_cfg.test_commands, pr.base_ref, target)),
+            encoding="utf-8",
+        )
+        fmt = {
+            "url": url,
+            "effort": effort,
+            "base_ref": pr.base_ref,
+            "number": pr.number,
+            "target": target,
+            "plan_file": plan_file.as_posix(),
+        }
+        skill_calls = [(s.name, s.args.format(**fmt)) for s in skills]
+        if not self.cfg.tests.enabled:
+            no_tests = "tests disabled in config"
+        elif plan.empty:
+            no_tests = plan.note or "no test kind applies to the changed files"
+        else:
+            no_tests = ""
+
+        prompt = claude_runner.build_prompt(
+            url=url,
+            title=pr.title,
+            author=pr.author,
+            base_ref=pr.base_ref,
+            sha=pr.head_sha,
+            skills=skill_calls,
+            repo_instructions="\n".join(
+                x
+                for x in (
+                    self.cfg.prompt.extra_instructions,
+                    self.cfg.repo(pr.repo).instructions,
+                    self.hooks.text("prompt_extra", ctx),
+                )
+                if x
+            ),
+            prev_sha=prev_sha,
+            previous=previous,
+            no_tests_reason=no_tests,
+        )
+        self.r.review_started(url, pr.title, pr.head_sha, kind, [s.name for s in skills], list(plan.kinds))
+        with self.checkout(self.cfg, self.cfg.gh_bin, pr.repo, pr.number, pr.head_sha, pr.base_ref) as path:
+            result = self.runner(
+                self.claude_for(size),
+                prompt,
+                path,
+                plugin_dirs=self.cfg.plugin_dirs,
+                on_activity=lambda a: self.r.activity(url, a),
+            )
+        out = result.output
+        missing = claude_runner.missing_required(out, [s.name for s in skills if s.required])
+        if missing:
+            raise claude_runner.ClaudeError(
+                f"required skill(s) did not run: {', '.join(missing)}; not posting a review without them"
+            )
+
+        v = self.cfg.verdict
+        verdict = decide.decide(
+            out,
+            previous,
+            self.cfg.tests.block_on_not_run,
+            blocking_severities=v.blocking_severities,
+            block_on_test_failures=v.block_on_test_failures,
+        )
+        verdict = self.hooks.transform("verdict", verdict, out, ctx)
+        p = self.cfg.posting
+        payload = decide.build_payload(
+            sha=pr.head_sha,
+            output=out,
+            verdict=verdict,
+            commentable=diffutil.commentable_lines(diff),
+            previous=previous,
+            signature=p.signature,
+            approve_event=p.approve_event,
+            request_changes_event=p.request_changes_event,
+            inline_comments=p.inline_comments,
+            min_comment_severity=p.min_comment_severity,
+        )
+        payload = self.hooks.transform("before_post", payload, ctx)
+
+        review_url = None if self.cfg.dry_run else self._post(pr.repo, pr.number, payload)
+
+        # Unresolved previous findings carry into the next re-review's context.
+        carried = [
+            previous[x["id"]]
+            for x in out.get("previous_findings", []) or []
+            if not x.get("resolved") and isinstance(x.get("id"), int) and 0 <= x["id"] < len(previous)
+        ]
+        self.db.add_review(
+            pr_id=row["id"],
+            sha=pr.head_sha,
+            kind=kind,
+            verdict=verdict.event,
+            posted=not self.cfg.dry_run,
+            review_url=review_url,
+            summary=out.get("summary", ""),
+            findings=carried + out.get("findings", []),
+            tests=out.get("tests", {}),
+            cost_usd=result.cost_usd,
+            duration_s=result.duration_s,
+            session_id=result.session_id,
+            skills=out.get("skills_run", []),
+            payload=payload,
+        )
+        self.db.update(
+            url,
+            status="approved" if verdict.event == decide.APPROVE else "changes_requested",
+            last_reviewed_sha=pr.head_sha,
+            last_reviewed_diff_hash=diff_hash,
+            last_file_hashes=json.dumps(hashes),
+            last_review_url=review_url,
+            attempts=0,
+            last_error=None,
+        )
+        self.hooks.notify(
+            "after_review",
+            {
+                "url": url,
+                "repo": pr.repo,
+                "number": pr.number,
+                "verdict": verdict.event,
+                "blocking": list(verdict.blocking),
+                "findings": out.get("findings", []),
+                "tests": out.get("tests", {}),
+                "summary": out.get("summary", ""),
+                "review_url": review_url,
+                "posted": not self.cfg.dry_run,
+                "cost_usd": result.cost_usd,
+                "payload": payload,
+            },
+            ctx,
+        )
+        self.r.review_finished(
+            url,
+            verdict.event,
+            review_url,
+            result.cost_usd,
+            out.get("findings", []),
+            verdict.blocking,
+            out.get("tests", {}),
+            self.cfg.dry_run,
+            payload["body"],
+        )
+
+    def diff(self, pr) -> str:
+        """The PR's diff from GitHub, or from your clone when GitHub refuses it
+        as too large (HTTP 406, past ~20,000 lines or 300 files)."""
+        try:
+            return self.gh.diff(pr.url)
+        except GhError as e:
+            if not diff_too_large(e):
+                raise
+            self.r.note(f"{pr.repo}#{pr.number}: GitHub won't serve a diff this large; using your clone")
+            return workspace.local_diff(self.cfg, self.cfg.gh_bin, pr.repo, pr.number, pr.base_ref)
+
+    def claude_for(self, size: int):
+        """Large PRs get the larger budget and timeout, so they aren't cut off;
+        everything else keeps the normal caps."""
+        b, c = self.cfg.budget, self.cfg.claude
+        if size <= b.large_pr_lines:
+            return c
+        return dataclasses.replace(
+            c,
+            max_budget_usd=b.max_usd_per_large_review,
+            timeout_minutes=max(c.timeout_minutes, b.large_pr_timeout_minutes),
+        )
+
+    def _fits(self, size: int) -> bool:
+        limit = self.cfg.filters.max_changed_lines
+        return not limit or size <= limit
+
+    def _too_large(self, size: int) -> str:
+        return (
+            f"{size} lines to review > max_changed_lines {self.cfg.filters.max_changed_lines}; "
+            "press R to review it anyway"
+        )
+
+    def _post_held_review(self, row, pr) -> None:
+        """A review made in dry-run mode, now running live, on a head that
+        hasn't moved: post the stored review instead of paying for a new one."""
+        if self.cfg.dry_run:
+            return
+        last = self.db.last_review(row["id"])
+        if not last or last["posted"] or last["sha"] != pr.head_sha or not last["payload_json"]:
+            return
+        try:
+            url = self._post(pr.repo, pr.number, json.loads(last["payload_json"]))
+        except GhError as e:
+            self.r.note(f"could not post the held review on {pr.repo}#{pr.number}: {e}")
+            return
+        self.db.mark_posted(last["id"], url)
+        self.db.update(row["url"], last_review_url=url)
+        self.r.note(f"{pr.repo}#{pr.number}: posted the dry-run review ({last['verdict']}) without re-running Claude")
+
+    def _post(self, repo: str, number: int, payload: dict) -> str:
+        try:
+            return self.gh.post_review(repo, number, payload)
+        except GhError as e:
+            if payload["comments"] and ("422" in str(e) or "Unprocessable" in str(e)):
+                self.r.note(f"GitHub rejected an inline anchor ({e}); posting findings in the body")
+                return self.gh.post_review(repo, number, decide.payload_without_inline(payload))
+            raise
+
+    # ----------------------------------------------------------------- cycle
+    def run_reviews(self, urls: list[str]) -> int:
+        """Run reviews, up to max_parallel_reviews at a time. Each one re-checks
+        the daily budget before it starts. Returns how many started."""
+        started = 0
+        started_lock = threading.Lock()
+
+        def one(url: str) -> None:
+            nonlocal started
+            with self._budget_lock:
+                if self.over_budget():
+                    self.r.note(f"daily budget ${self.cfg.budget.max_usd_per_day:g} reached; {url} waits for tomorrow")
+                    return
+                with started_lock:
+                    started += 1
+            self.review(url)
+
+        workers = min(self.cfg.schedule.max_parallel_reviews, max(1, len(urls)))
+        if workers == 1:
+            for u in urls:
+                one(u)
+        else:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review") as pool:
+                list(pool.map(one, urls))
+        return started
+
+    def cycle(self, force: bool = False) -> dict:
+        """One check. `force` ignores active hours (the user pressed r)."""
+        t0 = time.monotonic()
+        if not force and not in_active_window(self.cfg):
+            self.r.note("outside active hours/days; skipping this check")
+            stats = {
+                "requested": 0,
+                "reviewed": 0,
+                "queued": 0,
+                "watched": len(self.db.watched()),
+                "seconds": 0.0,
+                "skipped": "inactive",
+            }
+            self.r.cycle_finished(stats)
+            return stats
+        self.r.cycle_started()
+        requested = self.discover()
+        todo = self.plan(requested)
+        batch = todo[: self.cfg.schedule.max_reviews_per_cycle]
+        reviewed = self.run_reviews(batch) if batch else 0
+        stats = {
+            "requested": len(requested),
+            "reviewed": reviewed,
+            "queued": len(todo) - reviewed,
+            "watched": len(self.db.watched()),
+            "seconds": round(time.monotonic() - t0, 1),
+        }
+        self.r.cycle_finished(stats)
+        return stats
