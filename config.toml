@@ -154,6 +154,11 @@ strict_mcp = true
 # "auto" lets Claude run tests without prompts. GitHub writes and pushes stay
 # blocked by DISALLOWED in claude_runner.py.
 permission_mode = "auto"
+# Leave out "user" so your personal Claude hooks, plugins and settings don't
+# load into every review agent (each agent pays for its context).
+setting_sources = "project,local"
+# Keep your Claude auto-memory out of review sessions.
+disable_auto_memory = true
 
 # How the bot decides. A plugin's `verdict` hook can refine this further.
 [verdict]

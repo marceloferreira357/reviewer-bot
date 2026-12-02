@@ -30,9 +30,12 @@ args = "{target}"
 paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.sql"]
 on_re_review = false
 
-# Performance regressions: N+1, quadratic work, unbounded reads, missing indexes. First review only.
+# Performance regressions: N+1, quadratic work, unbounded reads, missing indexes.
+# First review only, and only from 150 changed lines: below that, code-review
+# and engineering (which also checks N+1) cover it.
 [[skills]]
 name = "review-agents:performance"
+min_changed_lines = 150
 args = "{target}"
 paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.go", "**/*.rb", "**/*.java", "**/*.kt", "**/*.sql"]
 on_re_review = false
@@ -60,9 +63,10 @@ paths = ["**/package.json", "**/pyproject.toml", "**/requirements*.txt", "**/go.
          "**/pom.xml", "**/build.gradle*", "**/composer.json", "**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml"]
 on_re_review = false
 
-# Documentation the change made wrong. First review only.
+# Documentation the change made wrong. First review only, from 100 changed lines.
 [[skills]]
 name = "review-agents:docs-drift"
+min_changed_lines = 100
 args = "{target}"
 paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.py", "**/*.go", "**/*.rb", "**/*.toml", "**/*.yml", "**/*.yaml"]
 on_re_review = false

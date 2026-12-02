@@ -31,6 +31,7 @@ nothing.
 | `on_re_review` | Also run when re-reviewing after a push |
 | `required` | The review is refused (not posted) if this agent didn't run |
 | `only_with_test_plan` | Only when the PR has a test plan (the test runner) |
+| `min_changed_lines` | Skip on PRs smaller than this (generated files excluded). Required skills always run |
 | `enabled` | `false` switches it off |
 
 ## Output contract

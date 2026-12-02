@@ -3,6 +3,7 @@ name: dependencies
 description: Review dependency changes in a pull request - new or upgraded packages, licences, maintenance, risk, duplication, pinning and lockfile consistency. Use during PR review when manifests or lockfiles change.
 context: fork
 agent: general-purpose
+model: sonnet
 ---
 
 # Dependency review

@@ -3,6 +3,7 @@ name: performance
 description: Review a pull request for performance regressions - N+1 queries, quadratic work, unbounded reads, missing indexes, blocking I/O, memory growth. Use during PR review.
 context: fork
 agent: general-purpose
+model: sonnet
 ---
 
 # Performance review

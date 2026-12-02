@@ -3,6 +3,7 @@ name: api-contract
 description: Review a pull request for breaking changes to public contracts - HTTP/GraphQL/gRPC APIs, events and webhooks, SDKs, config - and how they're versioned. Use during PR review.
 context: fork
 agent: general-purpose
+model: sonnet
 ---
 
 # API-contract review

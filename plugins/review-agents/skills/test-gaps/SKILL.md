@@ -3,6 +3,7 @@ name: test-gaps
 description: Find behaviour changes in a pull request that no test would catch if they regressed. Use during PR review to judge whether a change is adequately tested.
 context: fork
 agent: general-purpose
+model: sonnet
 ---
 
 # Test-gap review

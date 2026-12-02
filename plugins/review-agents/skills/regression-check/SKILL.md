@@ -3,6 +3,7 @@ name: regression-check
 description: Find code outside a pull request's diff that breaks because of what the PR changed (signatures, return shapes, units, events, endpoints, DB columns). Use during PR review.
 context: fork
 agent: general-purpose
+model: sonnet
 ---
 
 # Regression check

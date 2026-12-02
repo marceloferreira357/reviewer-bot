@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import compat
@@ -123,7 +123,7 @@ Do NOT post anything to GitHub, push, commit, or edit tracked files. Your only o
 {skills}
    Don't review the code or run tests yourself; the agents do the work. Put the names of the agents that returned in skills_run.
 
-2. Merge the findings of every agent except run-tests. Set `source` to the agent that reported each one. When two agents report the same problem, keep one copy with the higher severity. Spot-check each important finding against the code in this checkout and drop any that are wrong. Make `line` the line number in the head version of the file, and `file` the repo-relative path. Keep each summary to at most three sentences, written for the PR author. Severity is one of important | pre_existing | nit.
+2. Merge the findings of every agent except run-tests. Set `source` to the agent that reported each one. When two agents report the same problem, keep one copy with the higher severity. code-review and security-review verify their own findings: keep them as they are. Spot-check the important findings of the other agents against the code in this checkout and drop any that are wrong; don't re-read code for nits. Make `line` the line number in the head version of the file, and `file` the repo-relative path. Keep each summary to at most three sentences, written for the PR author. Severity is one of important | pre_existing | nit.
 
 3. {tests_rule}
 {repo_instructions}{re_review}
@@ -148,6 +148,22 @@ class ClaudeResult:
     cost_usd: float | None
     duration_s: float
     session_id: str | None = None
+    # Cost per model, e.g. {"claude-opus-…": 1.2, "claude-sonnet-…": 0.3}.
+    models: dict[str, float] = field(default_factory=dict)
+
+
+def session_env(cfg: ClaudeConfig) -> dict[str, str]:
+    env = dict(os.environ)
+    if cfg.disable_auto_memory:
+        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+    return env
+
+
+def model_costs(final: dict) -> dict[str, float]:
+    usage = final.get("modelUsage")
+    if not isinstance(usage, dict):
+        return {}
+    return {m: round(float(u.get("costUSD") or 0), 4) for m, u in usage.items() if isinstance(u, dict)}
 
 
 @dataclass
@@ -241,6 +257,8 @@ def build_command(cfg: ClaudeConfig, prompt: str, plugin_dirs: list[Path] = ()) 
         cmd += ["--fallback-model", cfg.fallback_model]
     if cfg.max_budget_usd > 0:
         cmd += ["--max-budget-usd", str(cfg.max_budget_usd)]
+    if cfg.setting_sources:
+        cmd += ["--setting-sources", cfg.setting_sources]
     if cfg.strict_mcp:
         cmd += ["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
     # Variadic flag last, so nothing after it is swallowed as a tool name.
@@ -383,6 +401,7 @@ def run(
         proc = subprocess.Popen(
             build_command(cfg, prompt, plugin_dirs),
             cwd=cwd,
+            env=session_env(cfg),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=err,
@@ -425,7 +444,11 @@ def run(
             f"claude run failed ({final.get('subtype')}, cost ${cost}): {str(final.get('result'))[-1500:]}"
         )
     return ClaudeResult(
-        output=out, cost_usd=cost, duration_s=time.monotonic() - started, session_id=final.get("session_id")
+        output=out,
+        cost_usd=cost,
+        duration_s=time.monotonic() - started,
+        session_id=final.get("session_id"),
+        models=model_costs(final),
     )
 
 

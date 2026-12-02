@@ -3,6 +3,7 @@ name: accessibility
 description: Review a pull request's UI changes for accessibility (WCAG) problems - labels, keyboard access, focus, contrast, semantics, ARIA. Use during PR review of front-end code.
 context: fork
 agent: general-purpose
+model: sonnet
 ---
 
 # Accessibility review

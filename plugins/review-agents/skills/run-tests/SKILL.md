@@ -3,6 +3,7 @@ name: run-tests
 description: Run the test suites the review bot planned for a pull request (unit, integration, e2e, smoke, regression) and report one result per suite. Use only when given a test-plan file.
 context: fork
 agent: general-purpose
+model: sonnet
 ---
 
 # Run the planned tests

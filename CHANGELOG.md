@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0
+
+Cheaper reviews, same review quality.
+
+- **Specialist agents run on Sonnet.** `engineering`, `regression-check`, `test-gaps`, `run-tests`, `performance`, `accessibility`, `api-contract`, `dependencies` and `docs-drift` set `model: sonnet` in their `SKILL.md`. The orchestrator and `code-review` stay on your default model, and the orchestrator re-checks each important finding a specialist reports. `code-review` and `security-review` findings are not checked a second time.
+- **Agents sized to the PR:** `[[skills]] min_changed_lines`. `performance` starts at 150 changed lines and `docs-drift` at 100.
+- **Lean sessions:** `[claude] setting_sources = "project,local"` and `disable_auto_memory = true` keep your personal settings, hooks, plugins and memory out of every agent's context.
+- A test suite that fails for reasons the PR didn't cause shows ⚠️ "Not caused by this PR" in the posted table instead of ❌ (it never blocked).
+- Each review stores its cost per model (`meta.models` in the review's output).
+
 ## 0.7.1
 
 - **Every repo gets test signal.** In `local` mode, a repo that isn't set up on this machine (no clone with installed dependencies) now uses its PR's CI results instead of reporting every test as not run (`[tests] fallback_to_ci = true`). Repos you have set up still test locally.

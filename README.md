@@ -389,6 +389,19 @@ max_usd_per_day = 0                      # 0 = unlimited (∞)
 The top bar shows today's spend and the total; `status`, `export` and the
 stats dashboard (`d`) break it down.
 
+How a review stays cheap without getting worse:
+
+- **Right model per agent.** The orchestrator and `code-review` (and
+  `security-review`) run on your default model. The specialist agents run on
+  Sonnet (`model: sonnet` in their `SKILL.md`), and the orchestrator re-checks
+  every important finding they report before it counts.
+- **Agents sized to the PR.** `performance` waits for 150 changed lines and
+  `docs-drift` for 100 (`min_changed_lines`); below that, `code-review` and
+  `engineering` cover them.
+- **Lean sessions.** Your personal Claude settings, hooks, plugins, MCP servers
+  and auto-memory stay out of review sessions; each agent would pay for them.
+- **Per-model spend** is stored with every review, so you can see where it went.
+
 ### Notifications
 
 Set `[notify] webhook_url_env` to the **name** of an environment variable that

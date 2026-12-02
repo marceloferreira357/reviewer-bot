@@ -145,6 +145,8 @@ logs, worktrees), so several teams can share one install. See
 | `timeout_minutes` | `60` | Kills a stuck session |
 | `strict_mcp` | `true` | Loads no MCP servers in reviews (saves tokens every turn) |
 | `permission_mode` | `"auto"` | Lets Claude run tests without prompts; GitHub writes and pushes stay blocked |
+| `setting_sources` | `"project,local"` | Claude settings loaded in reviews. Leaving out `user` keeps your personal hooks, plugins and settings out of every agent's context. `""` loads them all |
+| `disable_auto_memory` | `true` | Keeps your Claude auto-memory out of review sessions |
 
 ## `[ui]`
 

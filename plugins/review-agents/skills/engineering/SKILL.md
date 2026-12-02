@@ -3,6 +3,7 @@ name: engineering
 description: Review a pull request against software-engineering practices that prevent production incidents (compatibility, error handling, data safety, concurrency, performance, observability). Use during PR review alongside the correctness review.
 context: fork
 agent: general-purpose
+model: sonnet
 ---
 
 # Engineering-practices review

@@ -111,7 +111,12 @@ def _in(repo: str, names: list[str]) -> bool:
 
 
 def select_skills(
-    skills: list[SkillConfig], repo: str, changed: list[str], re_review: bool, has_test_plan: bool = True
+    skills: list[SkillConfig],
+    repo: str,
+    changed: list[str],
+    re_review: bool,
+    has_test_plan: bool = True,
+    changed_lines: int | None = None,
 ) -> list[SkillConfig]:
     """Which skills apply to this PR, decided in Python so skipped ones cost nothing."""
     chosen = []
@@ -123,6 +128,8 @@ def select_skills(
         if re_review and not s.on_re_review and not s.required:
             continue
         if s.repos and not _in(repo, s.repos):
+            continue
+        if changed_lines is not None and changed_lines < s.min_changed_lines and not s.required:
             continue
         if s.paths and not any(_matches(f, p) for f in changed for p in s.paths):
             continue
@@ -443,7 +450,9 @@ class Bot:
                 plugin_dirs=self.cfg.plugin_dirs,
                 on_activity=lambda a: self.r.activity(url, a),
             )
-        prep["meta"].update(cost=result.cost_usd, duration=result.duration_s, session=result.session_id)
+        prep["meta"].update(
+            cost=result.cost_usd, duration=result.duration_s, session=result.session_id, models=result.models
+        )
         self._complete(row, prep, result.output)
 
     def _prepare(self, row, force: bool = False) -> dict | None:
@@ -502,7 +511,9 @@ class Bot:
             mode = "ci"
             self.r.note(f"{pr.repo}: not set up on this machine (no clone with dependencies); using its CI results")
         testing = mode == "local" and not plan.empty
-        skills = select_skills(self.cfg.skills, pr.repo, changed, bool(prev_sha), has_test_plan=testing)
+        skills = select_skills(
+            self.cfg.skills, pr.repo, changed, bool(prev_sha), has_test_plan=testing, changed_lines=size
+        )
         skills = self.hooks.transform("select_skills", skills, ctx)
         if not any(s.required for s in skills):
             raise RuntimeError("no required review skill applies to this PR")

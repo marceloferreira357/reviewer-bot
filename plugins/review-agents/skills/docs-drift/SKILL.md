@@ -3,6 +3,7 @@ name: docs-drift
 description: Find documentation the pull request made wrong - README, docs, code comments, docstrings, examples, config samples, changelog - and docs a new feature needs. Use during PR review.
 context: fork
 agent: general-purpose
+model: sonnet
 ---
 
 # Docs-drift review

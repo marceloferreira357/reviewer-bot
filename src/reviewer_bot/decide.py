@@ -154,7 +154,11 @@ def tests_section(tests: dict) -> str:
         if len(su.get("specs", [])) > 4:
             specs += f" +{len(su['specs']) - 4}"
         detail = su.get("details", "").replace("|", "\\|").replace("\n", " ")
-        rows.append(f"| {ICON.get(su.get('status'), '')} | {su['kind']} | {specs} | {detail} |")
+        icon = ICON.get(su.get("status"), "")
+        if su.get("status") == "failed" and su.get("failures_caused_by_pr") is False:
+            # Already broken on the base branch: the author shouldn't read it as theirs.
+            icon, detail = "⚠️", f"Not caused by this PR. {detail}"
+        rows.append(f"| {icon} | {su['kind']} | {specs} | {detail} |")
     return head + "\n\n" + "\n".join(rows)
 
 

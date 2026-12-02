@@ -179,6 +179,11 @@ class ClaudeConfig:
     timeout_minutes: float = 60
     strict_mcp: bool = True
     permission_mode: str = "auto"
+    # Settings Claude loads for a review. Leaving out "user" keeps your personal
+    # hooks, plugins and settings out of every agent's context.
+    setting_sources: str = "project,local"
+    # Keep Claude's auto-memory (your personal notes) out of review sessions.
+    disable_auto_memory: bool = True
     # Filled from [budget] at load time.
     max_budget_usd: float = 0.0
 
@@ -254,6 +259,9 @@ class SkillConfig:
     enabled: bool = True
     # Only when the PR has a test plan (the run-tests agent); args may use {plan_file}.
     only_with_test_plan: bool = False
+    # Skip on PRs with fewer changed lines (generated files excluded). Each agent
+    # costs its own context, so narrow specialists wait for PRs big enough to need them.
+    min_changed_lines: int = 0
 
 
 DEFAULT_SKILLS = [SkillConfig(name="code-review", args="{effort} {target}", required=True)]

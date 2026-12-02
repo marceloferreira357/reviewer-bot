@@ -152,6 +152,7 @@ def test_suites_block_only_on_failures_the_pr_caused():
         ],
     }
     assert decide({"findings": [], "tests": t}, [], False).event == "APPROVE"
+    assert "| ⚠️ | integration | — | Not caused by this PR. flaky on develop too |" in tests_section(t)
     t["suites"][1]["failures_caused_by_pr"] = True
     v = decide({"findings": [], "tests": t}, [], False)
     assert v.event == "REQUEST_CHANGES" and v.blocking == ["integration tests fail: flaky on develop too"]
