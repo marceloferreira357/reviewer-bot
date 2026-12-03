@@ -33,7 +33,7 @@ Relative paths resolve against the directory the files are in.
 | `active_hours` | `""` | `"08:30-19:00"` local time; overnight windows such as `"22:00-06:00"` work. `r` ignores it |
 | `active_days` | `[]` | `["mon","tue","wed","thu","fri"]`; empty means every day |
 | `max_reviews_per_cycle` | `3` | Reviews started per check; the rest queue for the next one |
-| `order` | `"oldest"` | Which waiting PRs are reviewed first: `oldest` or `newest` |
+| `order` | `"risk"` | Which waiting PRs are reviewed first: `risk` (riskiest first: migrations, auth, money, size, untested code, past blockers), `oldest` or `newest` |
 | `snooze_hours` | `24` | How long `z` (or `reviewer-bot snooze`) holds a PR back |
 | `max_parallel_reviews` | `1` (team file: `2`) | Reviews running at the same time, 1–8 |
 
@@ -51,6 +51,7 @@ Relative paths resolve against the directory the files are in.
 | `workers` | `2` | Worker processes per test command (`--maxWorkers`, `pytest -n`), 1–16 |
 | `timeout_minutes` | `15` | Wall-clock budget for test runs in one review |
 | `block_on_not_run` | `false` | Request changes when the tests couldn't run at all |
+| `flaky_after` | `2` | Times a spec must be seen failing on the base branch before it's known flaky: then its failures never block and the runner doesn't re-check it |
 
 The worst-case CPU load is `max_parallel_reviews × workers` test processes.
 
@@ -101,6 +102,8 @@ On a laptop, `2 × 2` is a sensible ceiling.
 | `signature` | … | Appended to every review body |
 | `language` | `""` | Language for summaries and comments, e.g. `"Portuguese"`; empty = English |
 | `tone` | `"neutral"` | `neutral` · `friendly` (encouraging) · `concise` (terse) |
+| `split_suggestion_lines` | `1500` | Over this many changed lines across several areas, the review suggests how to split the PR. `0` = never |
+| `conflict_warnings` | `true` | Warn in the review when another open PR the bot tracks changes the same lines |
 | `embed_state` | `true` | Hide what was reviewed in each posted review, so another machine or a routine resumes from it |
 
 When a dry-run review is followed by going live, and the PR head hasn't moved,
@@ -129,6 +132,7 @@ act-on rate per agent, per lens (`specialists [docs]`), per repo and per path.
 | `min_samples` | `15` | Decided findings an agent or lens needs before its score is used |
 | `demote_below` | `0.2` | Non-blocking findings from an agent or lens acted on less than this go in a collapsed section instead of inline comments. `0` = never. Blocking findings are never demoted |
 | `skip_below` | `0` (off) | Opt-in: stop running an agent, or a `specialists` lens, acted on less than this. Required agents always run |
+| `team_memory` | `true` | When someone answers a finding "by design", "won't fix", "intended"…, remember it for that repo and area: the agents are told, and non-blocking findings that repeat it are left out. `reviewer-bot memory` lists the rules; `memory forget <id>` drops one |
 
 ## Profiles (teams and companies)
 
@@ -168,6 +172,7 @@ logs, worktrees), so several teams can share one install. See
 | `orchestrator` | `"python"` | `"python"`: Python starts each agent in its own session and merges the results. `"claude"`: one orchestrator session does it (routines use this) |
 | `trusted_agents` | `["code-review"]` | Agents whose important findings aren't re-checked |
 | `verify_model` / `verify_effort` | `""` / `"medium"` | The verifier session for other agents' important findings. Empty model = `model` |
+| `high_risk_effort` | `"high"` | A high-risk PR's first review runs code-review at least at this effort, whatever its size tier says. `""` = no bump |
 | `followup_model` | `"sonnet"` | Re-reviews: checks which previous findings the new commits fixed |
 
 ## `[ui]`

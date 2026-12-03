@@ -46,7 +46,9 @@ class ScheduleConfig:
     max_parallel_reviews: int = 1
     # Which PRs are reviewed first when more are waiting than fit in a check:
     # "oldest" (fair: first come, first served) or "newest".
-    order: str = "oldest"
+    # Which queued PRs go first: "risk" (riskiest first, see insights.py),
+    # "oldest" or "newest".
+    order: str = "risk"
     # How long `z` (snooze) hides a PR from automatic reviews.
     snooze_hours: float = 24
 
@@ -132,6 +134,9 @@ class TestsConfig:
     timeout_minutes: float = 15
     # Request changes when tests could not run at all.
     block_on_not_run: bool = False
+    # A spec seen failing on the base branch this many times is known flaky:
+    # a failure there never blocks, and the test runner doesn't re-check it.
+    flaky_after: int = 2
 
 
 @dataclass
@@ -149,6 +154,10 @@ class PostingConfig:
     language: str = ""
     # "neutral", "friendly" or "concise": how the summaries and comments sound.
     tone: str = "neutral"
+    # Over this many changed lines, suggest how the PR could be split. 0 = never.
+    split_suggestion_lines: int = 1500
+    # Warn when another open PR the bot tracks changes the same lines.
+    conflict_warnings: bool = True
     # Hide what was reviewed (commit, diff fingerprint, findings) in each posted
     # review, so a fresh machine or a cloud routine knows where it left off.
     embed_state: bool = True
@@ -200,6 +209,9 @@ class ClaudeConfig:
     trusted_agents: list[str] = field(default_factory=lambda: ["code-review"])
     verify_model: str = ""
     verify_effort: str = "medium"
+    # A high-risk PR (migrations, auth, money…) gets at least this effort, even
+    # when its size tier says less. "" = no bump.
+    high_risk_effort: str = "high"
     # Re-reviews: the session that checks which previous findings were fixed.
     followup_model: str = "sonnet"
     # Filled from [budget] at load time.
@@ -219,6 +231,10 @@ class LearningConfig:
     # Opt-in: stop running an agent (or a `specialists` lens) acted on less
     # often than this. Required agents always run. 0 = never.
     skip_below: float = 0.0
+    # Team memory: when someone answers a finding "by design" or "won't fix",
+    # remember it for that repo and area, tell the agents, and drop non-blocking
+    # findings that repeat it.
+    team_memory: bool = True
 
 
 @dataclass
@@ -462,7 +478,7 @@ def validate(cfg: Config) -> None:
         "verdict.blocking_severities must be from important, pre_existing, nit",
     )
     need(cfg.ui.theme in THEME_NAMES, f"ui.theme must be one of {THEME_NAMES}")
-    need(s.order in ("oldest", "newest"), 'schedule.order must be "oldest" or "newest"')
+    need(s.order in ("risk", "oldest", "newest"), 'schedule.order must be "risk", "oldest" or "newest"')
     need(s.snooze_hours > 0, "schedule.snooze_hours must be > 0")
     need(p.tone in ("neutral", "friendly", "concise"), 'posting.tone must be "neutral", "friendly" or "concise"')
     n = cfg.notify

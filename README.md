@@ -416,6 +416,16 @@ How a review stays cheap without getting worse:
   and auto-memory stay out of review sessions; each agent would pay for them.
 - **Per-model spend** is stored with every review, so you can see where it went.
 
+### Free insights on every PR
+
+Worked out in Python from the diff and the bot's own history, with no tokens:
+
+- **Risk score.** Migrations, auth, money paths, deploy config, public APIs, size, code changed without tests, and blockers found in the same areas before add up to low · medium · high (◆ in the PR list; high pulses). The queue reviews the riskiest PRs first (`order = "risk"`), and a high-risk PR always gets code-review at `high` effort, so a risky 50-line PR gets more attention than a safe 2,000-line refactor.
+- **Team memory.** When someone answers a finding "by design" or "won't fix", the bot remembers it for that repo and area. The agents are told, and repeats are left out, so the same unwanted comment doesn't come back every week. `reviewer-bot memory` lists what it learned.
+- **Flaky specs.** A spec seen failing on the base branch too is recorded; once it's known flaky, its failures never block and the test runner stops re-checking it.
+- **Overlapping PRs.** If another open PR changes the same lines, the review says so: "#123 changes the same lines in `model.ts`".
+- **Split nudge.** A PR over 1,500 lines that spans several areas gets a suggestion of how to split it.
+
 ### It learns what your team acts on
 
 Every posted finding gets an outcome, worked out in Python from GitHub and the

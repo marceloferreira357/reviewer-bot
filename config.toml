@@ -41,8 +41,9 @@ max_reviews_per_cycle = 3
 # Reviews that run at the same time. Each one is a Claude session plus its own
 # test runs, so 2 already doubles CPU load while tests run. 1..8.
 max_parallel_reviews = 2
-# When more PRs wait than fit in a check: "oldest" first (fair) or "newest".
-order = "oldest"
+# Which queued PRs go first: "risk" (migrations, auth, money, size, untested
+# code, past blockers; scored in Python for free), "oldest" or "newest".
+order = "risk"
 # How long z (snooze) holds a PR back from automatic reviews.
 snooze_hours = 24
 
@@ -170,6 +171,8 @@ orchestrator = "python"
 trusted_agents = ["code-review"]
 verify_model = ""
 verify_effort = "medium"
+# A high-risk PR's first review gets code-review at least at this effort.
+high_risk_effort = "high"
 # Re-reviews: which previous findings the new commits fixed.
 followup_model = "sonnet"
 
@@ -180,6 +183,7 @@ enabled = true
 min_samples = 15        # decided findings before a score is used
 demote_below = 0.2      # below this act-on rate: non-blocking findings are collapsed
 skip_below = 0          # opt-in: below this, the agent or lens stops running
+team_memory = true      # "by design" / "won't fix" answers become rules for that repo and area
 
 # How the bot decides. A plugin's `verdict` hook can refine this further.
 [verdict]

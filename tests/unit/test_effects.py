@@ -44,3 +44,26 @@ def test_bar_has_a_moving_glow():
     a = [lit for _, lit in effects.bar(3)]
     b = [lit for _, lit in effects.bar(6)]
     assert any(a) and a != b
+
+
+def test_budget_meter_fills_and_glows_only_inside_the_fill():
+    from reviewer_bot import effects
+
+    cells = effects.meter(0.5, frame=0, width=8)
+    assert [c for c, _ in cells] == ["▰"] * 4 + ["▱"] * 4
+    for f in range(40):
+        kinds = [k for _, k in effects.meter(0.5, f, 8)]
+        assert "glow" not in kinds[4:] and kinds.count("glow") <= 1
+    assert [k for _, k in effects.meter(0, 3, 4)] == ["empty"] * 4
+    assert [c for c, _ in effects.meter(2.0, 0, 4)] == ["▰"] * 4  # over budget stays full
+
+
+def test_reveal_and_cost_swap():
+    from rich.text import Text
+
+    from reviewer_bot import effects
+    from reviewer_bot.tui import _swap_cost
+
+    assert [effects.reveal(10, f) for f in (0, 2, 100)] == [1, 4, 10]
+    line = Text("  Estimated cost  ~$1.00   rough default")
+    assert _swap_cost(line, "~$0.42").plain == "  Estimated cost  ~$0.42   rough default"

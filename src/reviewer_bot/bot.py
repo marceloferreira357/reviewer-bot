@@ -30,6 +30,7 @@ from . import (
     compat,
     decide,
     diffutil,
+    insights,
     learning,
     notify,
     orchestrate,
@@ -38,7 +39,7 @@ from . import (
     testplan,
     workspace,
 )
-from .config import Config, SkillConfig
+from .config import EFFORTS, Config, SkillConfig
 from .db import DB
 from .github import GhError, GitHub, diff_too_large, parse_url
 
@@ -504,9 +505,116 @@ class Bot:
                 findings = json.loads(r["findings_json"] or "[]")
                 f = findings[r["idx"]] if r["idx"] < len(findings) else {}
                 outcomes.append((r["id"], learning.outcome_on_close(f, merged, threads, me)))
+                self._remember(pr, f, learning.pushback_reply(f, threads, me))
             self.db.set_outcomes(outcomes)
         except Exception as e:
             log.debug("learning from %s failed: %s", pr.url, e)
+
+    def drop_remembered(self, repo: str, out: dict) -> int:
+        """Drop non-blocking findings that repeat a team rule (learned pushback)."""
+        if not (self.cfg.learning.enabled and self.cfg.learning.team_memory):
+            return 0
+        rules = self.db.rules(repo)
+        if not rules:
+            return 0
+        kept, dropped = [], 0
+        for f in out.get("findings", []):
+            rule = learning.matching_rule(f, rules) if f.get("severity") != "important" else None
+            if rule:
+                self.db.rule_hit(rule["id"])
+                dropped += 1
+            else:
+                kept.append(f)
+        out["findings"] = kept
+        return dropped
+
+    def heads_up(self, pr, diff: str) -> list[str]:
+        """Free notes for the review body: overlapping PRs, a split suggestion."""
+        notes = []
+        p = self.cfg.posting
+        if p.conflict_warnings:
+            mine = insights.hunks(diff)
+            found = []
+            for other in self.db.open_prs_with_hunks(pr.repo, pr.url):
+                theirs = {k: [tuple(x) for x in v] for k, v in json.loads(other["hunks_json"]).items()}
+                hit = insights.overlaps(mine, theirs)
+                if hit:
+                    found.append((f"#{other['number']} ({other['title'][:60]})", hit))
+            note = insights.conflict_note(found)
+            if note:
+                notes.append(note)
+        split = insights.split_suggestion(diff, self.cfg.filters.ignore_paths, p.split_suggestion_lines)
+        if split:
+            notes.append(split)
+        return notes
+
+    def _remember(self, pr, f: dict, reply: str) -> None:
+        """Team memory: a "by design" / "won't fix" answer becomes a rule for
+        that repo and area, so the same finding doesn't come back."""
+        if not reply or not self.cfg.learning.team_memory or f.get("severity") == "important":
+            return
+        repo = getattr(pr, "repo", "") or parse_url(pr.url)[0]
+        if self.db.add_rule(
+            repo, learning.path_group(f.get("file", "")), learning.agent_of(f), f["summary"], reply, pr.url
+        ):
+            self.r.note(f'{repo}: learned "{reply[:60]}" for {learning.path_group(f.get("file", ""))}')
+
+    def learn_pushback(self, row, url: str) -> None:
+        """Before a re-review: read the PR's comment threads (one GraphQL call)
+        so findings answered "by design" become pushback and team rules now,
+        not only at merge."""
+        if not (self.cfg.learning.enabled and self.cfg.learning.team_memory):
+            return
+        try:
+            open_rows = self.db.open_findings(row["id"])
+            threads = self.gh.review_threads(url) if open_rows else []
+            if not threads:
+                return
+            me = self.gh.login()
+            settled = []
+            for r in open_rows:
+                findings = json.loads(r["findings_json"] or "[]")
+                f = findings[r["idx"]] if r["idx"] < len(findings) else {}
+                reply = learning.pushback_reply(f, threads, me)
+                if reply:
+                    settled.append((r["id"], "pushed_back"))
+                    self._remember(SimpleNamespace(url=url, repo=row["repo"]), f, reply)
+            if settled:
+                self.db.set_outcomes(settled)
+        except Exception as e:
+            log.debug("pushback check on %s failed: %s", url, e)
+
+    def apply_flaky(self, out: dict, repo: str) -> None:
+        """Record specs that fail on the base branch too, and stop known-flaky
+        ones from blocking. Recomputes the overall test status."""
+        tests = out.get("tests") or {}
+        suites = tests.get("suites") or []
+        if not suites:
+            return
+        known = self.db.flaky(repo, self.cfg.tests.flaky_after)
+        for su in suites:
+            failed = [str(x) for x in su.get("failed_specs") or []]
+            if su.get("status") != "failed" or not failed:
+                continue
+            if su.get("failures_caused_by_pr") is False:
+                self.db.flaky_seen(repo, failed)
+            elif all(x in known for x in failed):
+                su["failures_caused_by_pr"] = False
+                su["details"] = (
+                    f"Known flaky, fails on the base branch too: {', '.join(failed)}. {su.get('details', '')}"
+                )
+        out["tests"] = orchestrate.overall_tests(tests)
+
+    def effort_for(self, size: int, re_review: bool, risk: insights.Risk) -> str:
+        """code-review's effort: by kind and size tier, raised for a risky PR."""
+        c = self.cfg.claude
+        if re_review:
+            return c.re_review_effort
+        effort = c.first_review_effort_by_tier.get(tier_of(size), c.first_review_effort)
+        bump = c.high_risk_effort
+        if risk.level == "high" and bump and EFFORTS.index(effort) < EFFORTS.index(bump):
+            return bump
+        return effort
 
     def estimate(self, tier: str, re_review: bool = False) -> tuple[float, str]:
         """Expected cost of a review in this size tier: this machine's own
@@ -540,6 +648,9 @@ class Bot:
         default_model = self.cfg.claude.model or "your default model"
         tier = tier_of(size)
         cost, basis = self.estimate(tier, re_review)
+        areas = sorted({learning.path_group(f) for f in changed})
+        risk = insights.risk(changed, size, self.db.past_blockers(repo, areas))
+        effort = self.effort_for(size, re_review, risk)
         return {
             "url": url,
             "title": pr.title,
@@ -555,6 +666,8 @@ class Bot:
             "estimate_basis": basis,
             "orchestrator": self.cfg.claude.orchestrator,
             "too_large": not self._fits(size),
+            "risk": risk.as_dict(),
+            "effort": effort,
         }
 
     def review(self, url: str, force: bool = False) -> None:
@@ -604,9 +717,10 @@ class Bot:
 
     @staticmethod
     def write_context(prep: dict, checkout: Path) -> None:
-        """Python's share of the review: callers and specs, found with git grep."""
-        target, changed, ignore = prep["context"]
-        reviewcontext.write(target, checkout, prep["diff"], changed, ignore)
+        """Python's share of the review: callers and specs (git grep), team
+        rules learned from pushback, specs known to fail on the base branch."""
+        target, changed, ignore, rules_md, flaky = prep["context"]
+        reviewcontext.write(target, checkout, prep["diff"], changed, ignore, rules_md, flaky)
 
     def _prepare(self, row, force: bool = False) -> dict | None:
         """Everything before the agents run: free, deterministic, no Claude.
@@ -643,6 +757,21 @@ class Bot:
         all_changed = diffutil.changed_files(diff)
         changed = diffutil.without_ignored(all_changed, ignore)
         hashes = diffutil.file_hashes(diff)
+
+        # Free facts first: risk, overlaps with other PRs, team memory, flaky specs.
+        areas = sorted({learning.path_group(f) for f in changed})
+        risk = insights.risk(changed, size, self.db.past_blockers(pr.repo, areas))
+        self.db.update(
+            url,
+            risk=risk.score,
+            risk_json=json.dumps(risk.as_dict()),
+            hunks_json=json.dumps(insights.hunks(diff)),
+        )
+        effort = self.effort_for(size, bool(prev_sha), risk)
+        if prev_sha:
+            self.learn_pushback(row, pr.url)
+        rules = self.db.rules(pr.repo, areas) if self.cfg.learning.team_memory else []
+        flaky = list(self.db.flaky(pr.repo, self.cfg.tests.flaky_after))[:20]
         # Re-reviews plan tests from what the author touched since our last
         # review, not the whole PR: a one-line unit fix doesn't re-run e2e.
         plan_files = changed
@@ -763,7 +892,7 @@ class Bot:
             "ctx": ctx,
             "mode": mode,
             "plan_kinds": list(plan.kinds),
-            "context": (context_file, changed, ignore),
+            "context": (context_file, changed, ignore, learning.rules_text(rules[:15]), flaky),
             "meta": {
                 "kind": kind,
                 "cost": None,
@@ -772,6 +901,7 @@ class Bot:
                 "previous": previous,
                 "diff_hash": diff_hash,
                 "previous_review_id": previous_review_id,
+                "risk": risk.as_dict(),
                 "size": size,
                 "tier": tier_of(size),
                 "agents": len(skills),
@@ -782,6 +912,7 @@ class Bot:
     def _complete(self, row, prep: dict, out: dict) -> None:
         """Everything after the agents: required-agent check, CI, verdict, post."""
         pr, skills, meta, ctx = prep["pr"], prep["skills"], prep["meta"], prep["ctx"]
+        self.apply_flaky(out, pr.repo)
         missing = claude_runner.missing_required(out, [s.name for s in skills if s.required])
         if missing:
             raise claude_runner.ClaudeError(
@@ -893,6 +1024,9 @@ class Bot:
                     {k: f.get(k) for k in ("severity", "file", "line", "summary", "source")} for f in findings
                 ][:60],
             }
+        remembered = self.drop_remembered(pr.repo, out)
+        if remembered:
+            self.r.note(f"{pr.repo}#{pr.number}: left out {remembered} finding(s) the team said are on purpose")
         quieted = self.quiet_findings(out.get("findings", []))
         if quieted:
             self.r.note(f"{pr.repo}#{pr.number}: {quieted} suggestion(s) collapsed (checks this team rarely acts on)")
@@ -908,6 +1042,7 @@ class Bot:
             inline_comments=p.inline_comments,
             min_comment_severity=p.min_comment_severity,
             state=state,
+            notes=self.heads_up(pr, diff),
         )
         payload = self.hooks.transform("before_post", payload, ctx)
 
@@ -1075,6 +1210,32 @@ class Bot:
                 list(pool.map(one, urls))
         return started
 
+    def by_risk(self, urls: list[str]) -> list[str]:
+        """Riskiest first. A PR not scored yet gets its diff read now (one gh
+        call, no Claude); it will be reviewed anyway, so the call isn't wasted."""
+
+        def score(url: str) -> int:
+            row = self.db.get(url)
+            if row and row["risk"] is not None:
+                return row["risk"]
+            try:
+                pr = self.gh.pr(url)
+                diff = self.diff(pr)
+                ignore = self.cfg.filters.ignore_paths
+                changed = diffutil.without_ignored(diffutil.changed_files(diff), ignore)
+                r = insights.risk(changed, diffutil.changed_line_count(diff, ignore))
+                self.db.update(
+                    url, risk=r.score, risk_json=json.dumps(r.as_dict()), hunks_json=json.dumps(insights.hunks(diff))
+                )
+                return r.score
+            except Exception:
+                return 4
+
+        if len(urls) <= 1:
+            return urls
+        scores = {u: score(u) for u in urls}
+        return sorted(urls, key=lambda u: -scores[u])  # stable: ties keep oldest first
+
     def settle_closed(self) -> None:
         """PRs that merged or closed before their findings were tracked."""
         if not self.cfg.learning.enabled:
@@ -1104,6 +1265,8 @@ class Bot:
         todo = self.plan(requested)
         if self.cfg.schedule.order == "newest":
             todo = list(reversed(todo))  # plan() walks PRs oldest-first
+        elif self.cfg.schedule.order == "risk":
+            todo = self.by_risk(todo)
         batch = todo[: self.cfg.schedule.max_reviews_per_cycle]
         reviewed = self.run_reviews(batch) if batch else 0
         stats = {

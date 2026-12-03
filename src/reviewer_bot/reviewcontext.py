@@ -99,13 +99,35 @@ def related_specs(cwd: Path, path: str, all_tests: list[str]) -> list[str]:
     return found[:MAX_SPECS]
 
 
-def build(cwd: Path, diff: str, changed: list[str], ignore: list[str]) -> str:
+def build(
+    cwd: Path, diff: str, changed: list[str], ignore: list[str], rules_md: str = "", flaky: list[str] = ()
+) -> str:
     parts = [
         "# Review context (prepared by the bot)",
         "",
         "Found by plain `git grep`, so treat it as a lead, not a verdict: names can collide.",
         "Read this before searching yourself, and search further only for what it doesn't cover.",
     ]
+    if rules_md:
+        parts += [
+            "",
+            "## This team does these on purpose: don't flag them again",
+            "",
+            "Authors pushed back on these findings before, in these areas. Don't report the same thing again",
+            "unless this PR makes it actually break something.",
+            "",
+            rules_md,
+        ]
+    if flaky:
+        parts += [
+            "",
+            "## Specs that already fail on the base branch",
+            "",
+            "Seen failing without this PR's changes. If one fails, don't re-run it on the base to check: it isn't",
+            "caused by this PR.",
+            "",
+            *[f"- `{x}`" for x in flaky],
+        ]
 
     symbols = changed_symbols(diff)
     if symbols:
@@ -134,9 +156,11 @@ def build(cwd: Path, diff: str, changed: list[str], ignore: list[str]) -> str:
     return text
 
 
-def write(target: Path, cwd: Path, diff: str, changed: list[str], ignore: list[str]) -> Path | None:
+def write(
+    target: Path, cwd: Path, diff: str, changed: list[str], ignore: list[str], rules_md: str = "", flaky=()
+) -> Path | None:
     try:
-        target.write_text(build(cwd, diff, changed, ignore), encoding="utf-8")
+        target.write_text(build(cwd, diff, changed, ignore, rules_md, list(flaky)), encoding="utf-8")
         return target
     except Exception:
         return None

@@ -124,6 +124,10 @@ def _any(path: str, patterns: list[str]) -> bool:
     return any(matches(path, p) for p in patterns)
 
 
+def is_test_path(path: str) -> bool:
+    return _any(path, TEST_FILE)
+
+
 def suite_of(path: str) -> str:
     """Which suite a changed test file belongs to."""
     p = path.lower()

@@ -607,6 +607,27 @@ class ConfirmScreen(FadeModal):
         self.dismiss(value)
 
 
+RISK_ICON = "◆"
+RISK_COLOR = {"high": BAD, "medium": WARN, "low": OK}
+
+
+def risk_level(score) -> str:
+    if score is None:
+        return ""
+    return "high" if score >= 7 else ("medium" if score >= 4 else "low")
+
+
+def _swap_cost(line: Text, value: str) -> Text:
+    """The plan's cost line with its number replaced (for the count-up)."""
+    start = line.plain.index("~$")
+    end = line.plain.find(" ", start)
+    end = len(line.plain) if end == -1 else end
+    out = line[:start]
+    out.append(value, style="bold")
+    out.append_text(line[end:])
+    return out
+
+
 class PlanScreen(FadeModal):
     """P: what a review of the selected PR would do, before any token is spent."""
 
@@ -635,15 +656,36 @@ class PlanScreen(FadeModal):
 
     @work(thread=True, group="plan")
     def load(self) -> None:
+        self.estimate = 0.0
         try:
-            view = self.render_plan(self.bot.preview(self.url))
+            plan = self.bot.preview(self.url)
+            self.estimate = plan["estimate"]
+            view = self.render_plan(plan)
         except Exception as e:
             view = Text(f"  couldn't plan this PR: {e}", style=BAD)
         self.app.call_from_thread(self._show, view)
 
     def _show(self, view: Text) -> None:
+        """Lines appear one after another and the cost counts up."""
+        self.view, self.shown = view, 0
+        if not getattr(self.app, "motion", True):
+            self.shown = 999
+            self._draw()
+            return
+        self.set_interval(1 / 30, self._step, repeat=40)
+
+    def _step(self) -> None:
+        self.shown += 1
+        self._draw()
+
+    def _draw(self) -> None:
+        lines = self.view.split("\n")
+        visible = lines[: effects.reveal(len(lines), self.shown)]
+        if self.estimate and self.shown < 30:
+            now = effects.count_up(self.estimate, self.shown, frames=24)
+            visible = [_swap_cost(ln, f"~${now:.2f}") if "~$" in ln.plain else ln for ln in visible]
         try:
-            self.query_one("#plan", Static).update(view)
+            self.query_one("#plan", Static).update(Text("\n").join(visible))
         except NoMatches:
             pass
 
@@ -653,6 +695,12 @@ class PlanScreen(FadeModal):
         t.append(f"\n  {p['title']}\n", style="bold")
         t.append(f"  {p['kind']} · {p['size']} lines to review in {p['files']} files · ", style=MUTED)
         t.append(f"{p['tier']} PR\n", style=f"bold {CLAY_LIGHT}")
+        r = p.get("risk")
+        if r:
+            t.append(f"  {RISK_ICON} {r['level']} risk ({r['score']})", style=f"bold {RISK_COLOR[r['level']]}")
+            t.append(f"  {' · '.join(r['reasons'])[:150]}\n", style=MUTED)
+        if p.get("effort"):
+            t.append(f"  code-review effort: {p['effort']}\n", style=MUTED)
         if p["too_large"]:
             t.append("  over the size limit: only a manual review (R) runs it\n", style=WARN)
         t.append("\n  Agents\n", style=f"bold {CLAY}")
@@ -798,6 +846,11 @@ class TuiReporter(Reporter):
         self._ui(self.app.refresh_prs)
 
     def note(self, msg) -> None:
+        if any(k in msg for k in ("learned ", "collapsed", "on purpose", "known flaky")):
+            line = Text("🧠 ", style=f"bold {CLAY}")
+            line.append(msg, style=f"italic {CLAY_LIGHT}")
+            self._ui(self.app.feed_line, "", line)
+            return
         self._ui(self.app.feed_line, "", Text(msg, style=MUTED))
 
     def review_started(self, url, title, sha, kind, skills, tests=None) -> None:
@@ -879,6 +932,7 @@ class ReviewerApp(App):
         self.last_detail_url: str | None = None
         self.motion = not cfg.ui.reduced_motion
         self.flash: dict[str, tuple[int, str]] = {}  # url -> (start frame, color)
+        self.high_risk: dict[str, str] = {}  # url -> its PR label, for the pulsing badge
         self.typing: dict[str, int] = {}  # url -> start frame of the summary typewriter
         self.celebration: dict | None = None
         self.stats_data = {"approved": 0, "changes": 0, "today": 0, "series": []}
@@ -1069,8 +1123,20 @@ class ReviewerApp(App):
             self.render_celebration()
         if self.flash:
             self.render_flash()
+        if self.motion and self.high_risk and self.frame % 3 == 0:
+            self.render_risk_pulse()
         if self.typing and self.selected_url() in self.typing:
             self.render_detail()
+
+    def render_risk_pulse(self) -> None:
+        """High-risk PRs' ◆ badge pulses gently, so they catch the eye first."""
+        table = self.query_one("#prs", DataTable)
+        color = effects.RISK_PULSE[(self.frame // 3) % len(effects.RISK_PULSE)]
+        for url, label in self.high_risk.items():
+            if url in table.rows and url not in self.flash:
+                cell = Text(label, style="bold")
+                cell.append(f" {RISK_ICON}", style=f"bold {color}")
+                table.update_cell(url, "pr", cell)
 
     def render_flash(self) -> None:
         """A PR whose status just changed pulses for ~2s in the list."""
@@ -1122,6 +1188,12 @@ class ReviewerApp(App):
         t.append(f" / ${cap:g}" if cap else " / ∞", style=MUTED)
         mcap = self.cfg.budget.max_usd_per_month
         t.append("   month ", style=MUTED)
+        if mcap:
+            ratio = self.cost_month / mcap
+            tone = BAD if ratio >= 1 else (WARN if ratio >= 0.8 else CLAY)
+            for ch, kind in effects.meter(ratio, self.frame if self.motion else 0):
+                t.append(ch, style={"glow": f"bold {CLAY_LIGHT}", "fill": tone, "empty": MUTED}[kind])
+            t.append(" ")
         t.append(f"${self.cost_month:.2f}", style=BAD if mcap and self.cost_month >= mcap else "bold")
         t.append(f" / ${mcap:g}" if mcap else "", style=MUTED)
         t.append(f"   total ${self.cost_total:.2f}", style=MUTED)
@@ -1160,12 +1232,19 @@ class ReviewerApp(App):
         table = self.query_one("#prs", DataTable)
         selected = self.selected_url()
         table.clear()
+        self.high_risk = {}
         for r in self.visible_rows():
             icon, label, color = self.row_status(r)
             cost = r["cost"]
+            pr_cell = Text(f"{r['repo'].split('/')[-1]}#{r['number']}", style="bold")
+            level = risk_level(r["risk"])
+            if level:
+                pr_cell.append(f" {RISK_ICON}", style=RISK_COLOR[level])
+            if level == "high":
+                self.high_risk[r["url"]] = f"{r['repo'].split('/')[-1]}#{r['number']}"
             table.add_row(
                 Text(icon, style=f"bold {color}"),
-                Text(f"{r['repo'].split('/')[-1]}#{r['number']}", style="bold"),
+                pr_cell,
                 Text(r["title"], overflow="ellipsis", no_wrap=True),
                 Text(label, style=color),
                 Text(f"${cost:.2f}" if cost else "", style=MUTED),
@@ -1260,6 +1339,15 @@ class ReviewerApp(App):
             ),
             Text(f"{icon} {label}", style=f"bold {color}"),
         ]
+        risk = json.loads(row["risk_json"]) if row["risk_json"] else None
+        if risk:
+            parts.append(
+                Text.assemble(
+                    ("risk         ", MUTED),
+                    (f"{RISK_ICON} {risk['level']} ({risk['score']})", f"bold {RISK_COLOR[risk['level']]}"),
+                    (f"  {' · '.join(risk['reasons'])[:200]}", MUTED),
+                )
+            )
         if row["last_error"]:
             parts += [Text(""), Text(f"⚠ {row['last_error'][:600]}", style=WARN)]
         last = self.db.last_review(row["id"])

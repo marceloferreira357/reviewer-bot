@@ -70,6 +70,7 @@ REVIEW_SCHEMA = {
                             "specs": {"type": "array", "items": {"type": "string"}},
                             "commands": {"type": "array", "items": {"type": "string"}},
                             "details": {"type": "string"},
+                            "failed_specs": {"type": "array", "items": {"type": "string"}},
                             "failures_caused_by_pr": {"type": "boolean"},
                         },
                         "required": ["kind", "status", "details"],

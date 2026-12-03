@@ -81,6 +81,25 @@ CREATE TABLE IF NOT EXISTS finding_outcomes (   -- what authors did with each fi
     updated_at  TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS outcomes_finding ON finding_outcomes(review_id, idx);
+CREATE TABLE IF NOT EXISTS team_rules (        -- "we do this on purpose here": learned from pushback replies
+    id          INTEGER PRIMARY KEY,
+    repo        TEXT NOT NULL,
+    area        TEXT NOT NULL,                -- learning.path_group of the finding's file
+    agent       TEXT NOT NULL,
+    finding     TEXT NOT NULL,                -- what the bot said
+    reason      TEXT NOT NULL,                -- what the author answered
+    pr_url      TEXT,
+    hits        INTEGER NOT NULL DEFAULT 0,   -- findings it has suppressed since
+    created_at  TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS team_rules_once ON team_rules(repo, area, finding);
+CREATE TABLE IF NOT EXISTS flaky_specs (       -- specs seen failing on the base branch too
+    repo        TEXT NOT NULL,
+    spec        TEXT NOT NULL,
+    seen        INTEGER NOT NULL DEFAULT 1,
+    last_seen   TEXT NOT NULL,
+    PRIMARY KEY (repo, spec)
+);
 CREATE INDEX IF NOT EXISTS outcomes_pr ON finding_outcomes(pr_id, outcome);
 """
 
@@ -121,6 +140,9 @@ class DB:
             self.conn.execute("ALTER TABLE prs ADD COLUMN snoozed_until TEXT")
         if "ignored" not in pr_cols:
             self.conn.execute("ALTER TABLE prs ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
+        for col, kind in (("risk", "INTEGER"), ("risk_json", "TEXT"), ("hunks_json", "TEXT")):
+            if col not in pr_cols:
+                self.conn.execute(f"ALTER TABLE prs ADD COLUMN {col} {kind}")
         self.conn.commit()
 
     @_locked
@@ -258,6 +280,78 @@ class DB:
                         ("fixed" if x.get("resolved") else "carried", now(), prev, x["id"]),
                     )
             self.conn.commit()
+
+    # ------------------------------------------------------------ team memory
+    @_locked
+    def add_rule(self, repo: str, area: str, agent: str, finding: str, reason: str, pr_url: str = "") -> bool:
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO team_rules (repo, area, agent, finding, reason, pr_url, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (repo, area, agent, finding[:400], reason[:400], pr_url, now()),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    @_locked
+    def rules(self, repo: str = "", areas: list[str] | None = None) -> list[sqlite3.Row]:
+        q, args = "SELECT * FROM team_rules", []
+        if repo:
+            q += " WHERE repo = ?"
+            args.append(repo)
+            if areas is not None:
+                q += f" AND area IN ({','.join('?' * len(areas))})" if areas else " AND 0"
+                args += areas
+        return self.conn.execute(q + " ORDER BY id DESC", args).fetchall()
+
+    @_locked
+    def rule_hit(self, rule_id: int) -> None:
+        self.conn.execute("UPDATE team_rules SET hits = hits + 1 WHERE id = ?", (rule_id,))
+        self.conn.commit()
+
+    @_locked
+    def forget_rule(self, rule_id: int) -> bool:
+        cur = self.conn.execute("DELETE FROM team_rules WHERE id = ?", (rule_id,))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    # ------------------------------------------------------------ flaky specs
+    @_locked
+    def flaky_seen(self, repo: str, specs: list[str]) -> None:
+        self.conn.executemany(
+            "INSERT INTO flaky_specs (repo, spec, last_seen) VALUES (?, ?, ?)"
+            " ON CONFLICT(repo, spec) DO UPDATE SET seen = seen + 1, last_seen = excluded.last_seen",
+            [(repo, s, now()) for s in specs],
+        )
+        self.conn.commit()
+
+    @_locked
+    def flaky(self, repo: str, min_seen: int = 1) -> dict[str, int]:
+        return dict(
+            self.conn.execute(
+                "SELECT spec, seen FROM flaky_specs WHERE repo = ? AND seen >= ? ORDER BY seen DESC",
+                (repo, min_seen),
+            ).fetchall()
+        )
+
+    # ------------------------------------------------------------ risk, overlaps
+    @_locked
+    def past_blockers(self, repo: str, areas: list[str]) -> int:
+        """Important findings authors fixed in these areas before."""
+        from . import learning
+
+        rows = self.conn.execute(
+            "SELECT file FROM finding_outcomes WHERE repo = ? AND severity = 'important' AND outcome = 'fixed'",
+            (repo,),
+        ).fetchall()
+        return sum(1 for (f,) in rows if learning.path_group(f) in areas)
+
+    @_locked
+    def open_prs_with_hunks(self, repo: str, except_url: str) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT url, number, title, hunks_json FROM prs WHERE repo = ? AND url != ? AND hunks_json IS NOT NULL"
+            " AND status NOT IN ('merged', 'closed', 'dropped')",
+            (repo, except_url),
+        ).fetchall()
 
     @_locked
     def closed_with_open_findings(self) -> list[sqlite3.Row]:

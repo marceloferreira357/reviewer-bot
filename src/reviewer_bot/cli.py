@@ -173,6 +173,44 @@ def cmd_quality(cfg, args) -> int:
     return 0
 
 
+def cmd_memory(cfg, args) -> int:
+    """Team rules learned from pushback ("by design", "won't fix"), and specs
+    known to fail on the base branch. `memory forget <id>` drops a rule."""
+    from rich.table import Table
+
+    db = DB(cfg.db_path)
+    if args.action == "forget":
+        if args.id is None or not db.forget_rule(args.id):
+            ui.console.print(f"no rule with id {args.id}")
+            return 1
+        ui.console.print(f"forgot rule {args.id}")
+        return 0
+    rules = db.rules()
+    if rules:
+        t = Table(title="What this team does on purpose (learned from pushback)", title_justify="left")
+        for c in ("id", "repo", "area", "the bot said", "they answered", "hits"):
+            t.add_column(c, overflow="fold")
+        for r in rules:
+            t.add_row(
+                str(r["id"]), r["repo"].split("/")[-1], r["area"], r["finding"][:90], r["reason"][:70], str(r["hits"])
+            )
+        ui.console.print(t)
+    else:
+        ui.console.print(
+            'No team rules yet: they are learned when someone answers a finding "by design" or "won\'t fix".'
+        )
+    flaky = db.conn.execute("SELECT repo, spec, seen, last_seen FROM flaky_specs ORDER BY seen DESC").fetchall()
+    if flaky:
+        t = Table(title="Specs that fail on the base branch too", title_justify="left")
+        for c in ("repo", "spec", "seen", "known flaky"):
+            t.add_column(c, overflow="fold")
+        for f in flaky:
+            known = "yes" if f["seen"] >= cfg.tests.flaky_after else f"after {cfg.tests.flaky_after}"
+            t.add_row(f["repo"].split("/")[-1], f["spec"], str(f["seen"]), known)
+        ui.console.print(t)
+    return 0
+
+
 def cmd_post(cfg, args) -> int:
     """Post one held (dry-run) review to GitHub, without re-running Claude and
     without switching the whole app to live. Refuses if the PR has changed
@@ -508,6 +546,9 @@ def main(argv: list[str] | None = None) -> int:
     rv = sub.add_parser("review", help="review one PR right now")
     rv.add_argument("url")
     sub.add_parser("quality", help="which findings authors act on, by agent, repo and path")
+    me = sub.add_parser("memory", help="team rules learned from pushback, and known-flaky specs")
+    me.add_argument("action", nargs="?", choices=["list", "forget"], default="list")
+    me.add_argument("id", nargs="?", type=int)
     pl = sub.add_parser("plan", help="show what a review of a PR would run and cost, without running it")
     pl.add_argument("pr", help="URL, repo#N or #N")
     po = sub.add_parser("post", help="post one held dry-run review to GitHub (no new Claude run)")
@@ -562,6 +603,7 @@ def main(argv: list[str] | None = None) -> int:
         "review": cmd_review,
         "plan": cmd_plan,
         "quality": cmd_quality,
+        "memory": cmd_memory,
         "chat": cmd_chat,
         "config": cmd_config,
         "doctor": cmd_doctor,

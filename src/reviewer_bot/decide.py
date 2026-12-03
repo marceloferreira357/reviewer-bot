@@ -85,6 +85,7 @@ def build_payload(
     inline_comments: bool = True,
     min_comment_severity: str = "nit",
     state: dict | None = None,
+    notes: list[str] | None = None,
 ) -> dict:
     """GitHub review payload. Findings on a line the diff shows become inline
     comments; the rest go in the body, since GitHub rejects the whole review
@@ -132,6 +133,7 @@ def build_payload(
         parts.append(
             "**Findings outside the diff:**\n" + "\n".join(f"- {_where(f)} {_comment_body(f)}" for f in elsewhere)
         )
+    parts += [n for n in notes or [] if n]
     if quiet:
         parts.append(
             f"<details><summary>{len(quiet)} more suggestion{'s' if len(quiet) != 1 else ''} "

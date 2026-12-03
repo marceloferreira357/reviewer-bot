@@ -19,7 +19,8 @@ For each planned kind:
 1. **Choose the specs.** Use the `changed_specs`, plus the existing specs that exercise the changed code: the spec next to each changed file, or the specs that import it. For `regression`, use the existing specs of the code that *calls* what changed (grep the callers). At most `max_spec_files_per_kind` per kind, the most relevant first. Never run a whole-repo or whole-package suite.
 2. **Run them** with the kind's `command`. Limit workers to `workers` (`--maxWorkers=N`, `pytest -n N`); other reviews may be testing on this machine. Pipe every command through `2>&1 | tail -n <output_tail_lines>` and use quiet reporters. Read the failures and the summary, never full logs.
 3. **Check prerequisites once.** If a database, server or credentials are missing, mark that kind `not_run` with the reason and move on. Don't try to set them up.
-4. **Find out who broke a failing spec.** If the diff doesn't make it obvious, run the same spec on `origin/<base_ref>` in a temporary `git worktree add` in the parent directory, then remove the worktree. Set `failures_caused_by_pr` accordingly.
+4. **Find out who broke a failing spec.** If the review-context file lists it under "Specs that already fail on the base branch", it isn't the PR's: set `failures_caused_by_pr` to false without re-running it. Otherwise, if the diff doesn't make it obvious, run the same spec on `origin/<base_ref>` in a temporary `git worktree add` in the parent directory, then remove the worktree. Set `failures_caused_by_pr` accordingly.
+5. **A missing tool is not a failure.** If a suite can't start because a command, database or service is missing, it is `not_run`, not `failed`.
 
 Stay within `timeout_minutes` in total. Don't edit tracked files, commit or push.
 
@@ -30,7 +31,7 @@ End with exactly one fenced JSON object:
  "details": "one line: what ran and the outcome",
  "suites": [{"kind": "unit", "status": "passed|failed|not_run", "specs": ["path/a.spec.ts"],
              "commands": ["npx jest … | tail -n 60"], "details": "12 passed",
-             "failures_caused_by_pr": true}]}
+             "failed_specs": [], "failures_caused_by_pr": true}]}
 ```
 
-`status` is `failed` if any suite failed, `passed` if every suite that ran passed, and otherwise `not_run`. Include one suite entry per planned kind.
+`failed_specs` lists the spec files that failed in that suite (empty when it passed). `status` is `failed` if any suite failed, `passed` if every suite that ran passed, and otherwise `not_run`. Include one suite entry per planned kind.

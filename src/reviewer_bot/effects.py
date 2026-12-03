@@ -14,6 +14,22 @@ SPARK = "▁▂▃▄▅▆▇█"
 STAGES = ("checkout", "agents", "merge", "verdict")
 
 
+RISK_PULSE = ("#E06C5A", "#E8806F", "#F2A898", "#F7C3B7", "#F2A898", "#E8806F")
+
+
+def meter(ratio: float, frame: int, width: int = 8) -> list[tuple[str, str]]:
+    """A budget meter: filled cells, with a glow sliding along the fill.
+    Returns (char, kind) cells, kind one of fill · glow · empty."""
+    filled = max(0, min(width, round(ratio * width)))
+    glow = frame // 2 % (filled + 3) if filled else -1
+    return [("▰", "glow" if i == glow else "fill") if i < filled else ("▱", "empty") for i in range(width)]
+
+
+def reveal(lines: int, frame: int, per_frame: float = 1.5) -> int:
+    """How many lines of a screen are visible `frame` frames after it opened."""
+    return min(lines, int(frame * per_frame) + 1)
+
+
 def spin(frame: int, offset: int = 0) -> str:
     return CLAUDE_SPIN[(frame + offset) % len(CLAUDE_SPIN)]
 

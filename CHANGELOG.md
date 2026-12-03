@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.0
+
+More done in Python, for free, and more motion.
+
+- **Team memory** (`[learning] team_memory`). An answer like "by design", "won't fix" or "intended" on a finding becomes a rule for that repo and area, learned before each re-review and at merge. The context file tells the agents what the team does on purpose, and non-blocking findings that repeat a rule are left out. `reviewer-bot memory` lists rules; `memory forget <id>` drops one.
+- **Risk score** (`insights.py`): migrations, auth, money, deploy config, public APIs, size, untested code and past blockers in the same areas. Shown as ◆ in the PR list, in the details and in the plan. The queue goes riskiest first (`[schedule] order = "risk"`, the new default), and a high-risk first review runs code-review at least at `[claude] high_risk_effort`.
+- **Flaky specs**: specs seen failing on the base branch are recorded (`failed_specs` in the test runner's output). After `[tests] flaky_after` sightings their failures never block, and the runner stops re-checking them on the base branch. A suite that couldn't start (missing tool) is `not_run`, not `failed`.
+- **Overlapping PRs**: the review warns when another open PR the bot tracks changes the same base lines (`[posting] conflict_warnings`).
+- **Split nudge**: over `[posting] split_suggestion_lines` (1,500) changed lines across several areas, the review suggests a split.
+- **Animations**: high-risk ◆ badges pulse, the month budget gets a glowing meter in the top bar, the plan screen reveals line by line with the cost counting up, and learning events get a 🧠 in the feed. All off under `reduced_motion`.
+
 ## 0.10.0
 
 Python orchestrates, the bot learns what your team acts on, and it starts live.

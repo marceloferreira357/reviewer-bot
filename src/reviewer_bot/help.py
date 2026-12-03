@@ -21,7 +21,7 @@ Everything in reviewer-bot can be done from the keyboard.
 | `ctrl+p` | **Command palette**: every action, searchable by name |
 | `/` | **Search** the PR list (repo, number, title, author); `esc` clears |
 | `d` | **Stats** dashboard: reviews per day, verdicts, this month's spend and pace, cost by model, agent, repo and PR size, findings by agent, and which findings authors act on |
-| `P` | **Review plan** for the selected PR: its size tier, the agents and models it would get, the tests, and an estimated cost. Decided in Python, no tokens; `R` there reviews it |
+| `P` | **Review plan** for the selected PR: its size tier and risk, the agents and models it would get, code-review's effort, the tests, and an estimated cost. Decided in Python, no tokens; `R` there reviews it |
 | `t` | Next theme: claude · claude-light · midnight · paper · high-contrast |
 | `h` / `?` | This help |
 | `tab` / `shift+tab` | Move between the PR list, details and the activity feed |
@@ -74,7 +74,7 @@ macOS, Linux and Windows (Windows Terminal is recommended).
 ## The screen
 
 - **Top bar**: mode (LIVE / DRY RUN), your GitHub login, the countdown to the next check, and today's, this month's and total Claude spend.
-- **Pull requests**: every PR the bot tracks, with its status. The selected PR's details are on the right.
+- **Pull requests**: every PR the bot tracks, with its status and risk (◆ green low, amber medium, red high; high pulses). The selected PR's details, including why it's risky, are on the right.
 - **Details**: the last review's verdict, findings, tests and cost, plus what to press next.
 - **Agents**: the live view. Each running review shows its pipeline (checkout → agents → merge → verdict) and one live row per agent: `code-review`, `security`, `specialists` (or, on PRs of 3,000+ lines, `engineering`, `test-gaps`, `regression-check`…), `run-tests`, the `verifier` when one is needed, plus any agents your plugins add. Each row has a spinner or ✔/✖, time, steps, and what the agent is doing or found. `a` zooms it.
 - **Claude activity**: the live feed of each skill starting, each command and each file read.

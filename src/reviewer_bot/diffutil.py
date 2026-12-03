@@ -107,7 +107,13 @@ def changed_line_count(diff: str, ignore: list[str] | None = None) -> int:
     edited lines in full, but a wholly deleted file counts as 1. Nobody reads a
     removed file line by line; the question is only who still depends on it
     (a PR deleting 66 specs, 2,666 lines, is not a 2,666-line review)."""
-    n = 0
+    return sum(changed_lines_per_file(diff, ignore).values())
+
+
+def changed_lines_per_file(diff: str, ignore: list[str] | None = None) -> dict[str, int]:
+    """changed_line_count, per file."""
+    out: dict[str, int] = {}
+    path = ""
     in_hunk = False
     deleted_file = False
     skip = False
@@ -115,14 +121,15 @@ def changed_line_count(diff: str, ignore: list[str] | None = None) -> int:
         if raw.startswith("diff --git "):
             in_hunk, deleted_file = False, False
             pieces = raw.split(" b/", 1)
-            skip = bool(ignore) and len(pieces) == 2 and _ignored(pieces[1].strip(), ignore)
+            path = pieces[1].strip() if len(pieces) == 2 else ""
+            skip = bool(ignore) and len(pieces) == 2 and _ignored(path, ignore)
         elif skip:
             continue
         elif not in_hunk and raw.startswith("deleted file mode"):
             deleted_file = True
-            n += 1
+            out[path] = out.get(path, 0) + 1
         elif raw.startswith("@@"):
             in_hunk = True
         elif in_hunk and not deleted_file and raw[:1] in ("+", "-"):
-            n += 1
-    return n
+            out[path] = out.get(path, 0) + 1
+    return out

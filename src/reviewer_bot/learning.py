@@ -66,12 +66,21 @@ def _thread_for(f: dict, threads: list[dict]) -> dict | None:
     return None
 
 
+def pushback_reply(f: dict, threads: list[dict], me: str = "") -> str:
+    """The reply in which someone rejected this finding ("by design", "won't
+    fix"…), or "" if nobody did. Replies by the bot's own account don't count."""
+    t = _thread_for(f, threads)
+    for c in (t.get("comments") or [])[1:] if t else []:
+        if (not me or c.get("author") != me) and PUSHBACK.search(c.get("body") or ""):
+            return " ".join((c.get("body") or "").split())
+    return ""
+
+
 def outcome_on_close(f: dict, merged: bool, threads: list[dict], me: str = "") -> str:
     """What happened to a still-open finding when its PR merged or closed."""
     t = _thread_for(f, threads)
     if t:
-        replies = [c for c in (t.get("comments") or [])[1:] if not me or c.get("author") != me]
-        if any(PUSHBACK.search(c.get("body") or "") for c in replies):
+        if pushback_reply(f, threads, me):
             return "pushed_back"
         if merged and t.get("isResolved"):
             return "pushed_back"  # resolved the thread, merged the code unchanged
@@ -123,3 +132,30 @@ def demote(findings: list[dict], quiet: set[str]) -> int:
             f["demoted"] = True
             n += 1
     return n
+
+
+# ------------------------------------------------------------ team memory
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9_]{4,}", re.sub(r"^\s*\[[\w-]+\]", "", text.lower())))
+
+
+def matching_rule(f: dict, rules) -> object | None:
+    """A stored team rule this finding repeats: same area, mostly the same words."""
+    words = _words(f.get("summary") or "")
+    if not words:
+        return None
+    area = path_group(f.get("file") or "")
+    for r in rules:
+        if r["area"] != area:
+            continue
+        rw = _words(r["finding"])
+        if rw and len(words & rw) / min(len(words), len(rw)) >= 0.5:
+            return r
+    return None
+
+
+def rules_text(rules) -> str:
+    """For the context file: what this team does on purpose, in their words."""
+    return "\n".join(
+        f'- `{r["area"]}`: we flagged "{r["finding"][:160]}"; they said: "{r["reason"][:160]}"' for r in rules
+    )
