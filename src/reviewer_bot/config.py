@@ -165,6 +165,8 @@ class BudgetConfig:
     large_pr_timeout_minutes: float = 120
     # No new reviews start once today's spend reaches this. 0 = unlimited (∞).
     max_usd_per_day: float = 0.0
+    # Same, for this calendar month. 0 = unlimited (∞).
+    max_usd_per_month: float = 0.0
     # Errors in a row before a PR is parked as `failed`.
     max_attempts: int = 3
 
@@ -176,6 +178,12 @@ class ClaudeConfig:
     fallback_model: str = ""
     first_review_effort: str = "high"
     re_review_effort: str = "medium"
+    # First-review effort per PR size tier (small, medium, large, x-large), for
+    # the tiers that should differ from first_review_effort. code-review's effort
+    # is most of a big PR's cost.
+    # Default: x-large PRs (3,000+ lines) at medium. Measured on a 3,169-line
+    # PR: code-review $2.05 → $1.41, same main blocker found.
+    first_review_effort_by_tier: dict[str, str] = field(default_factory=lambda: {"x-large": "medium"})
     timeout_minutes: float = 60
     strict_mcp: bool = True
     permission_mode: str = "auto"
@@ -184,8 +192,33 @@ class ClaudeConfig:
     setting_sources: str = "project,local"
     # Keep Claude's auto-memory (your personal notes) out of review sessions.
     disable_auto_memory: bool = True
+    # Who runs the agents. "python": each agent is its own session, started and
+    # merged by Python (cheapest). "claude": one orchestrator session does it.
+    orchestrator: str = "python"
+    # Important findings from agents not listed here are checked by a verifier
+    # session before they can block a PR. Empty model = `model`.
+    trusted_agents: list[str] = field(default_factory=lambda: ["code-review"])
+    verify_model: str = ""
+    verify_effort: str = "medium"
+    # Re-reviews: the session that checks which previous findings were fixed.
+    followup_model: str = "sonnet"
     # Filled from [budget] at load time.
     max_budget_usd: float = 0.0
+
+
+@dataclass
+class LearningConfig:
+    """The bot learns which of its findings authors act on (learning.py)."""
+
+    enabled: bool = True
+    # Decided findings an agent or lens needs before its score is trusted.
+    min_samples: int = 15
+    # Non-blocking findings from an agent or lens acted on less often than this
+    # are posted collapsed, not as inline comments. 0 = never.
+    demote_below: float = 0.2
+    # Opt-in: stop running an agent (or a `specialists` lens) acted on less
+    # often than this. Required agents always run. 0 = never.
+    skip_below: float = 0.0
 
 
 @dataclass
@@ -302,6 +335,7 @@ class Config:
     ui: UIConfig = field(default_factory=UIConfig)
     verdict: VerdictConfig = field(default_factory=VerdictConfig)
     notify: NotifyConfig = field(default_factory=NotifyConfig)
+    learning: LearningConfig = field(default_factory=LearningConfig)
     # Set by load(): the profile in use ("" = default).
     profile: str = ""
     prompt: PromptConfig = field(default_factory=PromptConfig)
@@ -413,6 +447,15 @@ def validate(cfg: Config) -> None:
         "budget.large_pr_* values must be positive",
     )
     need(c.first_review_effort in EFFORTS and c.re_review_effort in EFFORTS, f"claude efforts must be one of {EFFORTS}")
+    need(c.orchestrator in ("python", "claude"), 'claude.orchestrator must be "python" or "claude"')
+    need(
+        all(
+            t in ("small", "medium", "large", "x-large") and e in EFFORTS
+            for t, e in c.first_review_effort_by_tier.items()
+        ),
+        f"claude.first_review_effort_by_tier: tiers are small · medium · large · x-large, efforts one of {EFFORTS}",
+    )
+    need(not c.verify_effort or c.verify_effort in EFFORTS, f"claude.verify_effort must be one of {EFFORTS}")
     need(c.timeout_minutes > 0, "claude.timeout_minutes must be > 0")
     need(
         all(x in ("important", "pre_existing", "nit") for x in cfg.verdict.blocking_severities),
@@ -530,6 +573,7 @@ def load(path: Path | None = None, use_local: bool = True, profile: str = "") ->
         "verdict": VerdictConfig,
         "prompt": PromptConfig,
         "notify": NotifyConfig,
+        "learning": LearningConfig,
     }
     built = {name: _build(cls, raw.pop(name, {}), name) for name, cls in sections.items()}
     built["claude"].max_budget_usd = built["budget"].max_usd_per_review

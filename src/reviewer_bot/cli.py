@@ -116,6 +116,63 @@ def cmd_review(cfg, args) -> int:
     return 0
 
 
+def cmd_plan(cfg, args) -> int:
+    """What a review of this PR would do and roughly cost, decided in Python
+    (one `gh` call, no Claude)."""
+    url = args.pr
+    if not url.startswith("https://"):
+        row = _find(DB(cfg.db_path), url)
+        if not row:
+            ui.console.print(f"not tracked (or ambiguous): {url}; pass the PR URL")
+            return 1
+        url = row["url"]
+    from .tui import PlanScreen
+
+    ui.console.print(PlanScreen.render_plan(_bot(cfg).preview(url)))
+    return 0
+
+
+def cmd_quality(cfg, args) -> int:
+    """Which findings authors act on, by agent (and lens), repo and path. No tokens."""
+    from rich.table import Table
+
+    from . import learning
+
+    db = DB(cfg.db_path)
+    lc = cfg.learning
+    db.backfill_outcomes()
+    demoted = learning.noisy(learning.scores(db.outcome_rows()), lc.min_samples, lc.demote_below)
+    skipped = learning.noisy(learning.scores(db.outcome_rows()), lc.min_samples, lc.skip_below)
+    for column, title in (("key", "agent [lens]"), ("repo", "repo"), ("path", "path")):
+        rows = [s for s in learning.scores(db.outcome_rows(column)) if s.decided or s.open]
+        if not rows:
+            continue
+        t = Table(title=f"Findings authors act on, by {title}", title_justify="left")
+        for c in (title, "acted on", "fixed", "pushed back", "decided", "open", ""):
+            t.add_column(c, justify="right" if c not in (title, "") else "left")
+        for s in rows:
+            flag = "skipped" if s.key in skipped else ("collapsed" if s.key in demoted else "")
+            t.add_row(
+                s.key,
+                f"{s.rate:.0%}" if s.decided else "–",
+                str(s.acted),
+                str(s.pushed_back),
+                str(s.decided),
+                str(s.open),
+                flag,
+            )
+        ui.console.print(t)
+    if not db.outcome_rows():
+        ui.console.print("Nothing learned yet: findings are tracked once a review is posted (not in dry run).")
+    ui.console.print(
+        f"[dim]A score counts after {lc.min_samples} decided findings. Below {lc.demote_below:.0%}: "
+        f"non-blocking findings are collapsed"
+        + (f"; below {lc.skip_below:.0%}: the agent or lens is skipped" if lc.skip_below else "")
+        + ". \\[learning] in config.[/]"
+    )
+    return 0
+
+
 def cmd_post(cfg, args) -> int:
     """Post one held (dry-run) review to GitHub, without re-running Claude and
     without switching the whole app to live. Refuses if the PR has changed
@@ -144,6 +201,7 @@ def cmd_post(cfg, args) -> int:
     payload = _json.loads(last["payload_json"])
     url = Bot(cfg, db, gh, reporter=ui.RichReporter())._post(row["repo"], row["number"], payload)
     db.mark_posted(last["id"], url)
+    db.record_review(last["id"])
     db.update(row["url"], last_review_url=url)
     ui.console.print(f"[green]✔ posted {payload['event']} on {row['repo']}#{row['number']}[/]  {url}")
     return 0
@@ -449,6 +507,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("pr")
     rv = sub.add_parser("review", help="review one PR right now")
     rv.add_argument("url")
+    sub.add_parser("quality", help="which findings authors act on, by agent, repo and path")
+    pl = sub.add_parser("plan", help="show what a review of a PR would run and cost, without running it")
+    pl.add_argument("pr", help="URL, repo#N or #N")
     po = sub.add_parser("post", help="post one held dry-run review to GitHub (no new Claude run)")
     po.add_argument("pr", help="URL, repo#N or #N")
     pl = sub.add_parser("plugins", help="list plugins, or scaffold one: plugins new <name>")
@@ -499,6 +560,8 @@ def main(argv: list[str] | None = None) -> int:
         "status": cmd_status,
         "retry": cmd_retry,
         "review": cmd_review,
+        "plan": cmd_plan,
+        "quality": cmd_quality,
         "chat": cmd_chat,
         "config": cmd_config,
         "doctor": cmd_doctor,

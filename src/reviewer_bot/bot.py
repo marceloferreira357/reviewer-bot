@@ -22,11 +22,25 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
-from . import ci, claude_runner, compat, decide, diffutil, notify, plugins, reviewcontext, testplan, workspace
+from . import (
+    ci,
+    claude_runner,
+    compat,
+    decide,
+    diffutil,
+    learning,
+    notify,
+    orchestrate,
+    plugins,
+    reviewcontext,
+    testplan,
+    workspace,
+)
 from .config import Config, SkillConfig
 from .db import DB
-from .github import GhError, GitHub, diff_too_large
+from .github import GhError, GitHub, diff_too_large, parse_url
 
 log = logging.getLogger(__name__)
 
@@ -215,6 +229,26 @@ def spent_today(db: DB) -> float:
     return db.cost_since(midnight.astimezone(UTC).isoformat(timespec="seconds"))
 
 
+def month_start() -> datetime:
+    return datetime.now().astimezone().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def spent_this_month(db: DB) -> float:
+    return db.cost_since(month_start().astimezone(UTC).isoformat(timespec="seconds"))
+
+
+# Size buckets for cost reporting and estimates (changed lines, generated files excluded).
+TIERS = (("small", 200), ("medium", 800), ("large", 3000), ("x-large", None))
+
+
+def tier_of(lines: int) -> str:
+    return next(name for name, top in TIERS if top is None or lines < top)
+
+
+# Used for an estimate until this machine has reviewed a few PRs of that size.
+DEFAULT_ESTIMATE = {"small": 1.0, "medium": 1.6, "large": 2.6, "x-large": 3.5}
+
+
 class Bot:
     def __init__(
         self,
@@ -222,11 +256,18 @@ class Bot:
         db: DB,
         gh: GitHub,
         runner=claude_runner.run,
+        orchestrator=orchestrate.run,
         checkout=workspace.pr_checkout,
         reporter: Reporter | None = None,
     ):
         self.cfg, self.db, self.gh = cfg, db, gh
         self.runner = runner
+        self.orchestrator = orchestrator
+        if cfg.learning.enabled:
+            try:
+                db.backfill_outcomes()
+            except Exception as e:
+                log.debug("learning backfill failed: %s", e)
         self.checkout = checkout
         self.r = reporter or Reporter()
         self.hooks = cfg.hooks if isinstance(cfg.hooks, plugins.Hooks) else plugins.Hooks()
@@ -326,6 +367,7 @@ class Bot:
                 self.r.note(f"{url} is no longer reachable; skipping it this check")
                 continue
             if pr.state != "OPEN":
+                self.learn_from_close(row, pr)
                 self.db.update(url, status=pr.state.lower(), head_sha=pr.head_sha)
                 self.r.note(f"{pr.repo}#{pr.number} is {pr.state.lower()}; no longer watching")
                 continue
@@ -419,9 +461,101 @@ class Bot:
         return todo
 
     # ---------------------------------------------------------------- review
-    def over_budget(self) -> bool:
-        cap = self.cfg.budget.max_usd_per_day
-        return cap > 0 and spent_today(self.db) >= cap
+    def over_budget(self) -> str:
+        """Why no new review may start ("" when one may)."""
+        b = self.cfg.budget
+        if b.max_usd_per_day > 0 and spent_today(self.db) >= b.max_usd_per_day:
+            return f"daily budget ${b.max_usd_per_day:g} reached"
+        if b.max_usd_per_month > 0 and spent_this_month(self.db) >= b.max_usd_per_month:
+            return f"monthly budget ${b.max_usd_per_month:g} reached"
+        return ""
+
+    # ---------------------------------------------------------------- learning
+    def scores(self, column: str = "key") -> list[learning.Score]:
+        return learning.scores(self.db.outcome_rows(column))
+
+    def quiet_findings(self, findings: list[dict]) -> int:
+        """Collapse non-blocking findings from agents or lenses authors rarely act on."""
+        lc = self.cfg.learning
+        if not lc.enabled:
+            return 0
+        return learning.demote(findings, learning.noisy(self.scores(), lc.min_samples, lc.demote_below))
+
+    def learned_skips(self) -> set[str]:
+        lc = self.cfg.learning
+        if not lc.enabled:
+            return set()
+        return learning.noisy(self.scores(), lc.min_samples, lc.skip_below)
+
+    def learn_from_close(self, row, pr) -> None:
+        """A PR merged or closed: settle its still-open findings (one GraphQL
+        call for the comment threads, no Claude). Never fails the check."""
+        if not self.cfg.learning.enabled:
+            return
+        try:
+            open_rows = self.db.open_findings(row["id"])
+            if not open_rows:
+                return
+            merged = pr.state == "MERGED"
+            threads = self.gh.review_threads(pr.url) if merged else []
+            me = self.gh.login() if threads else ""
+            outcomes = []
+            for r in open_rows:
+                findings = json.loads(r["findings_json"] or "[]")
+                f = findings[r["idx"]] if r["idx"] < len(findings) else {}
+                outcomes.append((r["id"], learning.outcome_on_close(f, merged, threads, me)))
+            self.db.set_outcomes(outcomes)
+        except Exception as e:
+            log.debug("learning from %s failed: %s", pr.url, e)
+
+    def estimate(self, tier: str, re_review: bool = False) -> tuple[float, str]:
+        """Expected cost of a review in this size tier: this machine's own
+        average once it has 3 reviews like it, else a rough default."""
+        kind = "re_review" if re_review else "initial"
+        label = "re-reviews" if re_review else "first reviews"
+        avg, n = self.db.avg_cost_for_tier(tier, kind=kind)
+        if n >= 3:
+            return avg, f"average of your last {n} {tier} {label}"
+        default = DEFAULT_ESTIMATE[tier] * (0.4 if re_review else 1)
+        return default, f"rough default for {tier} {label}"
+
+    def preview(self, url: str) -> dict:
+        """What a review of this PR would do, decided in Python for free: no
+        Claude, no checkout, no files written. One `gh` call for the diff."""
+        row = self.db.get(url)
+        repo, _ = parse_url(url)
+        pr = self.gh.pr(url)
+        diff = self.diff(pr)
+        ignore = self.cfg.filters.ignore_paths
+        size = diffutil.changed_line_count(diff, ignore)
+        changed = diffutil.without_ignored(diffutil.changed_files(diff), ignore)
+        re_review = bool(row and row["last_reviewed_sha"])
+        plan = testplan.plan_tests(changed, self.cfg.tests.kinds, self.cfg.repo(repo).test_rules)
+        mode = self.cfg.tests.mode
+        if mode == "local" and self.cfg.tests.fallback_to_ci and not plan.empty and not self.repo_ready(repo):
+            mode = "ci"
+        testing = mode == "local" and not plan.empty
+        skills = select_skills(self.cfg.skills, repo, changed, re_review, has_test_plan=testing, changed_lines=size)
+        agents = orchestrate.resolve([(s.name, "") for s in skills], self.cfg.plugin_dirs)
+        default_model = self.cfg.claude.model or "your default model"
+        tier = tier_of(size)
+        cost, basis = self.estimate(tier, re_review)
+        return {
+            "url": url,
+            "title": pr.title,
+            "size": size,
+            "files": len(changed),
+            "tier": tier,
+            "kind": "re-review" if re_review else "first review",
+            "agents": [(a.name, a.model or default_model, s.required) for a, s in zip(agents, skills, strict=True)],
+            "tests_mode": mode,
+            "test_kinds": {k: v for k, v in plan.kinds.items()} if testing else {},
+            "tests_note": plan.note,
+            "estimate": cost,
+            "estimate_basis": basis,
+            "orchestrator": self.cfg.claude.orchestrator,
+            "too_large": not self._fits(size),
+        }
 
     def review(self, url: str, force: bool = False) -> None:
         """`force` = a human asked for this review (R / `review`): no size limit."""
@@ -449,15 +583,22 @@ class Bot:
         )
         with self.checkout(self.cfg, self.cfg.gh_bin, pr.repo, pr.number, pr.head_sha, pr.base_ref) as path:
             self.write_context(prep, path)
-            result = self.runner(
-                self.claude_for(prep["size"]),
-                prep["prompt"],
-                path,
-                plugin_dirs=self.cfg.plugin_dirs,
-                on_activity=lambda a: self.r.activity(url, a),
-            )
+            claude = self.claude_for(prep["size"])
+            on_activity = lambda a: self.r.activity(url, a)
+            if claude.orchestrator == "python":
+                result = self.orchestrator(
+                    claude, prep["job"], path, plugin_dirs=self.cfg.plugin_dirs, on_activity=on_activity
+                )
+            else:
+                result = self.runner(
+                    claude, prep["prompt"], path, plugin_dirs=self.cfg.plugin_dirs, on_activity=on_activity
+                )
         prep["meta"].update(
-            cost=result.cost_usd, duration=result.duration_s, session=result.session_id, models=result.models
+            cost=result.cost_usd,
+            duration=result.duration_s,
+            session=result.session_id,
+            models=result.models,
+            agent_costs=result.agents,
         )
         self._complete(row, prep, result.output)
 
@@ -487,13 +628,17 @@ class Bot:
 
         prev_sha = row["last_reviewed_sha"]
         previous: list[dict] = []
+        previous_review_id = None
         if prev_sha:
             last = self.db.last_review(row["id"])
             if last:
                 previous = json.loads(last["findings_json"])
+                previous_review_id = last["id"]
         kind = "re_review" if prev_sha else "initial"
         c = self.cfg.claude
-        effort = c.re_review_effort if prev_sha else c.first_review_effort
+        effort = (
+            c.re_review_effort if prev_sha else c.first_review_effort_by_tier.get(tier_of(size), c.first_review_effort)
+        )
 
         all_changed = diffutil.changed_files(diff)
         changed = diffutil.without_ignored(all_changed, ignore)
@@ -527,6 +672,15 @@ class Bot:
             self.cfg.skills, pr.repo, changed, bool(prev_sha), has_test_plan=testing, changed_lines=size
         )
         skills = self.hooks.transform("select_skills", skills, ctx)
+        skip = self.learned_skips()
+        if skip:
+            dropped = [s.name for s in skills if not s.required and s.name.split(":")[-1] in skip]
+            skills = [s for s in skills if s.required or s.name.split(":")[-1] not in skip]
+            muted_lenses = sorted(k.split("[", 1)[1].rstrip("]") for k in skip if "[" in k)
+            if dropped:
+                self.r.note(f"{pr.repo}#{pr.number}: skipping {', '.join(dropped)} (authors rarely act on it)")
+        else:
+            muted_lenses = []
         if not any(s.required for s in skills):
             raise RuntimeError("no required review skill applies to this PR")
         target = review_target(pr.base_ref, all_changed, ignore)
@@ -558,6 +712,22 @@ class Bot:
         else:
             no_tests = ""
 
+        notes = "\n".join(
+            x
+            for x in (
+                (
+                    "This team rarely acts on these lenses, so skip them: "
+                    + ", ".join(f"[{lens}]" for lens in muted_lenses)
+                )
+                if muted_lenses
+                else "",
+                self.cfg.prompt.extra_instructions,
+                voice(self.cfg.posting),
+                self.cfg.repo(pr.repo).instructions,
+                self.hooks.text("prompt_extra", ctx),
+            )
+            if x
+        )
         prompt = claude_runner.build_prompt(
             url=url,
             title=pr.title,
@@ -565,16 +735,19 @@ class Bot:
             base_ref=pr.base_ref,
             sha=pr.head_sha,
             skills=skill_calls,
-            repo_instructions="\n".join(
-                x
-                for x in (
-                    self.cfg.prompt.extra_instructions,
-                    voice(self.cfg.posting),
-                    self.cfg.repo(pr.repo).instructions,
-                    self.hooks.text("prompt_extra", ctx),
-                )
-                if x
-            ),
+            repo_instructions=notes,
+            prev_sha=prev_sha,
+            previous=previous,
+            no_tests_reason=no_tests,
+        )
+        job = orchestrate.Job(
+            url=url,
+            title=pr.title,
+            author=pr.author,
+            base_ref=pr.base_ref,
+            sha=pr.head_sha,
+            calls=skill_calls,
+            notes=notes,
             prev_sha=prev_sha,
             previous=previous,
             no_tests_reason=no_tests,
@@ -586,6 +759,7 @@ class Bot:
             "skills": skills,
             "skill_calls": skill_calls,
             "prompt": prompt,
+            "job": job,
             "ctx": ctx,
             "mode": mode,
             "plan_kinds": list(plan.kinds),
@@ -597,6 +771,10 @@ class Bot:
                 "session": None,
                 "previous": previous,
                 "diff_hash": diff_hash,
+                "previous_review_id": previous_review_id,
+                "size": size,
+                "tier": tier_of(size),
+                "agents": len(skills),
                 "hashes": hashes,
             },
         }
@@ -715,6 +893,9 @@ class Bot:
                     {k: f.get(k) for k in ("severity", "file", "line", "summary", "source")} for f in findings
                 ][:60],
             }
+        quieted = self.quiet_findings(out.get("findings", []))
+        if quieted:
+            self.r.note(f"{pr.repo}#{pr.number}: {quieted} suggestion(s) collapsed (checks this team rarely acts on)")
         payload = decide.build_payload(
             sha=pr.head_sha,
             output=out,
@@ -731,7 +912,7 @@ class Bot:
         payload = self.hooks.transform("before_post", payload, ctx)
 
         review_url = None if self.cfg.dry_run else self._post(pr.repo, pr.number, payload)
-        self.db.add_review(
+        review_id = self.db.add_review(
             pr_id=row["id"],
             sha=pr.head_sha,
             kind=meta["kind"],
@@ -748,6 +929,12 @@ class Bot:
             payload=payload,
             output={"out": out, "meta": meta},
         )
+        if not self.cfg.dry_run:
+            self.db.record_review(review_id)
+        elif meta.get("previous_review_id"):
+            # Not posted, so not tracked; but a fix the author made still counts.
+            fixed = [x["id"] for x in out.get("previous_findings") or [] if x.get("resolved")]
+            self.db.mark_fixed(meta["previous_review_id"], fixed)
         self.db.update(
             url,
             status="approved" if verdict.event == decide.APPROVE else "changes_requested",
@@ -847,6 +1034,7 @@ class Bot:
         except GhError as e:
             self.r.note(f"could not post the held review on {pr.repo}#{pr.number}: {e}")
             return
+        self.db.record_review(last["id"])
         self.db.mark_posted(last["id"], url)
         self.db.update(row["url"], last_review_url=url)
         self.r.note(f"{pr.repo}#{pr.number}: posted the dry-run review ({last['verdict']}) without re-running Claude")
@@ -870,8 +1058,9 @@ class Bot:
         def one(url: str) -> None:
             nonlocal started
             with self._budget_lock:
-                if self.over_budget():
-                    self.r.note(f"daily budget ${self.cfg.budget.max_usd_per_day:g} reached; {url} waits for tomorrow")
+                why = self.over_budget()
+                if why:
+                    self.r.note(f"{why}; {url} waits")
                     return
                 with started_lock:
                     started += 1
@@ -886,9 +1075,18 @@ class Bot:
                 list(pool.map(one, urls))
         return started
 
+    def settle_closed(self) -> None:
+        """PRs that merged or closed before their findings were tracked."""
+        if not self.cfg.learning.enabled:
+            return
+        for row in self.db.closed_with_open_findings():
+            state = "MERGED" if row["status"] == "merged" else "CLOSED"
+            self.learn_from_close(row, SimpleNamespace(url=row["url"], state=state))
+
     def cycle(self, force: bool = False) -> dict:
         """One check. `force` ignores active hours (the user pressed r)."""
         t0 = time.monotonic()
+        self.settle_closed()
         if not force and not in_active_window(self.cfg):
             self.r.note("outside active hours/days; skipping this check")
             stats = {

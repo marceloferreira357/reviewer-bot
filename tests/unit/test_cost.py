@@ -44,19 +44,19 @@ class TierTest(unittest.TestCase):
 
     SEPARATE = {"engineering", "regression-check", "test-gaps", "performance", "docs-drift"}
 
-    def test_small_pr_gets_one_specialist_agent(self):
-        got = self.names(120)
+    def test_small_and_medium_prs_get_one_specialist_agent(self):
+        got = self.names(2500)
         self.assertIn("specialists", got)
         self.assertIn("code-review", got)
         self.assertFalse(self.SEPARATE & got)
 
     def test_big_pr_gets_the_separate_specialists(self):
-        got = self.names(200)
+        got = self.names(3000)
         self.assertNotIn("specialists", got)
         self.assertLessEqual(self.SEPARATE, got)
 
     def test_tiers_meet_without_a_gap(self):
-        for lines in (1, 199, 200, 5000):
+        for lines in (1, 2999, 3000, 9000):
             got = self.names(lines)
             self.assertTrue("specialists" in got or got >= self.SEPARATE, lines)
 

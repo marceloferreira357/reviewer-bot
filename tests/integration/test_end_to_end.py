@@ -408,3 +408,26 @@ def test_queue_order_newest_first(world):
     world.respond(2, {"output": review_output()})
     once(world)
     assert [c["url"] for c in world.claude_calls()] == [world.url(2)]
+
+
+def fenced(findings) -> str:
+    return "```json\n" + json.dumps(findings) + "\n```"
+
+
+def test_python_orchestrated_review_posts_from_agent_results(world, tmp_path):
+    """No orchestrator session: Python launches code-review, reads its JSON
+    straight from the stream, merges, writes the summary and posts."""
+    world.write_config('[tests]\nmode = "off"\n', orchestrator="python")
+    sha = world.open_pr(7)
+    world.respond(7, {"agent_results": {"code-review": fenced([{k: v for k, v in BUG.items() if k != "source"}])}})
+
+    assert once(world) == 0
+
+    [post] = world.posted()
+    p = post["payload"]
+    assert p["event"] == "REQUEST_CHANGES" and p["commit_id"] == sha
+    assert "a is wrong" in p["comments"][0]["body"]
+    assert "1 issue to fix before merging" in p["body"]  # Python's summary
+    [call] = world.claude_calls()  # only the launcher: no orchestrator, no verifier
+    assert 'skill="code-review"' in call["argv"][call["argv"].index("-p") + 1]
+    assert "--json-schema" not in call["argv"]

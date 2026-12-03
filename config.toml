@@ -136,6 +136,7 @@ max_usd_per_large_review = 0   # 0 = unlimited (∞)
 large_pr_timeout_minutes = 120
 # No new reviews start once today's spend reaches this. 0 = unlimited, shown as ∞.
 max_usd_per_day = 0      # 0 = unlimited (∞)
+max_usd_per_month = 0    # 0 = unlimited (∞); shown in the top bar
 # Errors in a row before a PR is parked as `failed` (`reviewer-bot retry` un-parks).
 max_attempts = 3
 
@@ -148,6 +149,8 @@ fallback_model = ""
 # findings, so they run one notch lower to save tokens.
 first_review_effort = "high"
 re_review_effort = "medium"
+# x-large PRs (3,000+ changed lines): code-review is most of their cost.
+first_review_effort_by_tier = { x-large = "medium" }
 timeout_minutes = 60
 # Load no MCP servers in review sessions; their tool lists cost tokens every turn.
 strict_mcp = true
@@ -159,6 +162,24 @@ permission_mode = "auto"
 setting_sources = "project,local"
 # Keep your Claude auto-memory out of review sessions.
 disable_auto_memory = true
+# Python starts every agent in its own session and merges their JSON, so no
+# Claude session is paid to coordinate. "claude" = one orchestrator session.
+orchestrator = "python"
+# Important findings from other agents are re-checked by a short verifier
+# session before they can block. Empty model = `model` above.
+trusted_agents = ["code-review"]
+verify_model = ""
+verify_effort = "medium"
+# Re-reviews: which previous findings the new commits fixed.
+followup_model = "sonnet"
+
+# The bot learns which findings authors act on (fixed, pushed back, ignored),
+# for free, and quiets what nobody acts on. `reviewer-bot quality` shows it.
+[learning]
+enabled = true
+min_samples = 15        # decided findings before a score is used
+demote_below = 0.2      # below this act-on rate: non-blocking findings are collapsed
+skip_below = 0          # opt-in: below this, the agent or lens stops running
 
 # How the bot decides. A plugin's `verdict` hook can refine this further.
 [verdict]
@@ -228,19 +249,11 @@ name = "code-review"
 args = "{effort} {target}"
 required = true
 
-# Built in. Only for PRs that touch auth, permissions, data access, secrets or
-# request handling.
-[[skills]]
-name = "security-review"
-args = "Review only the changes of pull request {url}: `git diff {target}`. The working tree is clean."
-paths = [
-  "**/*auth*", "**/*login*", "**/*session*", "**/*token*", "**/*secret*", "**/*password*",
-  "**/*permission*", "**/*guard*", "**/*policy*", "**/*role*", "**/*acl*",
-  "**/*.sql", "**/migrations/**", "**/prisma/**", "**/*repository*", "**/*query*",
-  "**/controllers/**", "**/*controller*", "**/*resolver*", "**/*middleware*", "**/routes/**",
-  "**/*upload*", "**/*webhook*", "**/*.env*", "**/serverless*", "**/sst.config*", "**/*iam*",
-]
-on_re_review = false
+# Security is the `review-agents:security` agent (plugins/review-agents): it
+# runs on Sonnet and returns JSON, so Python can merge it, and its important
+# findings are verified before they block. Claude Code's built-in
+# security-review runs inside the launching session on its model and returns
+# free text; add it back here if you prefer it.
 
 # More agents come from plugins: plugins/review-agents adds engineering,
 # test-gaps, run-tests and regression-check. `reviewer-bot plugins` lists them.

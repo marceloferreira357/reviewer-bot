@@ -28,9 +28,16 @@ def main(argv):
     prompt = argv[argv.index("-p") + 1]
     url = re.search(r"pull request (https://\S+)", prompt).group(1)
     head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    # Python-orchestrated reviews start one session per agent ("You are the `x`
+    # agent"): those read the review's response without consuming it.
+    agent = re.search(r"You are the `([^`]+)` agent", prompt)
     with locked_state(os.environ["FAKE_CLAUDE_STATE"]) as st:
         queue = st["responses"].get(url, [])
-        resp = queue.pop(0) if queue else {"no_result": True}
+        if agent:
+            resp = queue[0] if queue else st.setdefault("last", {}).get(url, {})
+        else:
+            resp = queue.pop(0) if queue else {"no_result": True}
+            st.setdefault("last", {})[url] = resp
         st.setdefault("calls", []).append(
             {
                 "url": url,
@@ -42,6 +49,8 @@ def main(argv):
             }
         )
     emit({"type": "system", "subtype": "init", "session_id": "fake-session"})
+    if agent:
+        return agent_session(agent.group(1), resp)
     skills = re.findall(r'skill="([^"]+)" args="([^"]*)"', prompt)
     # Launch every agent in one message, as the orchestrator is told to.
     emit(
@@ -124,6 +133,31 @@ def main(argv):
             "session_id": resp.get("session_id", "sess-" + url.rsplit("/", 1)[-1]),
             "result": resp.get("result", ""),
             "structured_output": resp.get("output"),
+        }
+    )
+    return 0
+
+
+def agent_session(name, resp):
+    """One agent run directly by Python: its result text, or (verifier,
+    follow-up) its structured output."""
+    emit(
+        {
+            "type": "assistant",
+            "parent_tool_use_id": None,
+            "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "git diff"}}]},
+        }
+    )
+    emit(
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "total_cost_usd": resp.get("agent_cost", 0.05),
+            "session_id": f"sess-{name}",
+            "result": resp.get("agent_results", {}).get(name, "(none)"),
+            "structured_output": resp.get("structured", {}).get(name),
+            "modelUsage": {"fake-sonnet": {"costUSD": resp.get("agent_cost", 0.05)}},
         }
     )
     return 0

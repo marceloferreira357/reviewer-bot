@@ -67,6 +67,21 @@ CREATE TABLE IF NOT EXISTS reviews (
 CREATE INDEX IF NOT EXISTS reviews_pr ON reviews(pr_id, id);
 CREATE INDEX IF NOT EXISTS prs_status ON prs(status);
 CREATE INDEX IF NOT EXISTS reviews_created ON reviews(created_at);
+CREATE TABLE IF NOT EXISTS finding_outcomes (   -- what authors did with each finding (learning.py)
+    id          INTEGER PRIMARY KEY,
+    review_id   INTEGER NOT NULL REFERENCES reviews(id),
+    pr_id       INTEGER NOT NULL REFERENCES prs(id),
+    repo        TEXT NOT NULL,
+    idx         INTEGER NOT NULL,             -- position in the review's findings_json
+    agent       TEXT NOT NULL,
+    lens        TEXT NOT NULL DEFAULT '',
+    severity    TEXT NOT NULL,
+    file        TEXT NOT NULL,
+    outcome     TEXT NOT NULL DEFAULT 'open', -- open | fixed | pushed_back | ignored | dropped
+    updated_at  TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS outcomes_finding ON finding_outcomes(review_id, idx);
+CREATE INDEX IF NOT EXISTS outcomes_pr ON finding_outcomes(pr_id, outcome);
 """
 
 
@@ -166,8 +181,8 @@ class DB:
         skills: list[str] | None = None,
         payload: dict | None = None,
         output: dict | None = None,
-    ) -> None:
-        self.conn.execute(
+    ) -> int:
+        cur = self.conn.execute(
             "INSERT INTO reviews (pr_id, sha, kind, verdict, posted, review_url, summary, findings_json,"
             " tests_json, cost_usd, duration_s, session_id, skills, payload_json, output_json, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -191,6 +206,128 @@ class DB:
             ),
         )
         self.conn.commit()
+        return cur.lastrowid
+
+    # ------------------------------------------------------------ learning
+    @_locked
+    def record_findings(self, review_id: int, pr_id: int, repo: str, findings: list[dict]) -> None:
+        from . import learning
+
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO finding_outcomes (review_id, pr_id, repo, idx, agent, lens, severity, file,"
+            " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    review_id,
+                    pr_id,
+                    repo,
+                    i,
+                    learning.agent_of(f),
+                    learning.lens_of(f),
+                    f.get("severity", "nit"),
+                    f.get("file", ""),
+                    now(),
+                )
+                for i, f in enumerate(findings)
+            ],
+        )
+        self.conn.commit()
+
+    @_locked
+    def record_review(self, review_id: int) -> None:
+        """Start tracking a posted review's findings. Findings it carried over
+        from the previous review take over from the old rows (marked
+        `carried`, not counted); the ones the re-review found fixed count as fixed."""
+        r = self.conn.execute(
+            "SELECT r.pr_id, r.findings_json, r.output_json, p.repo FROM reviews r JOIN prs p ON p.id = r.pr_id"
+            " WHERE r.id = ?",
+            (review_id,),
+        ).fetchone()
+        if not r:
+            return
+        stored = json.loads(r["output_json"] or "{}")
+        out, meta = stored.get("out", {}), stored.get("meta", {})
+        self.record_findings(review_id, r["pr_id"], r["repo"], json.loads(r["findings_json"] or "[]"))
+        prev = meta.get("previous_review_id")
+        if prev:
+            for x in out.get("previous_findings") or []:
+                if isinstance(x.get("id"), int):
+                    self.conn.execute(
+                        "UPDATE finding_outcomes SET outcome = ?, updated_at = ? WHERE review_id = ? AND idx = ?"
+                        " AND outcome = 'open'",
+                        ("fixed" if x.get("resolved") else "carried", now(), prev, x["id"]),
+                    )
+            self.conn.commit()
+
+    @_locked
+    def closed_with_open_findings(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT DISTINCT p.* FROM prs p JOIN finding_outcomes o ON o.pr_id = p.id"
+            " WHERE p.status IN ('merged', 'closed') AND o.outcome = 'open'"
+        ).fetchall()
+
+    @_locked
+    def backfill_outcomes(self) -> int:
+        """Start tracking posted reviews from before learning existed, oldest
+        first, so carried and fixed findings link up the same way."""
+        ids = [
+            r[0]
+            for r in self.conn.execute(
+                "SELECT id FROM reviews WHERE posted = 1 AND verdict IN ('APPROVE', 'REQUEST_CHANGES')"
+                " AND id NOT IN (SELECT DISTINCT review_id FROM finding_outcomes) ORDER BY id"
+            )
+        ]
+        for i in ids:
+            self.record_review(i)
+        return len(ids)
+
+    @_locked
+    def mark_fixed(self, review_id: int, indexes: list[int]) -> int:
+        """A re-review found these findings of an earlier review resolved."""
+        cur = self.conn.executemany(
+            "UPDATE finding_outcomes SET outcome = 'fixed', updated_at = ? WHERE review_id = ? AND idx = ?"
+            " AND outcome = 'open'",
+            [(now(), review_id, i) for i in indexes],
+        )
+        self.conn.commit()
+        return cur.rowcount
+
+    @_locked
+    def open_findings(self, pr_id: int) -> list[sqlite3.Row]:
+        """Still-open findings of a PR, with the finding itself from its review."""
+        return self.conn.execute(
+            "SELECT o.id, o.idx, r.findings_json FROM finding_outcomes o JOIN reviews r ON r.id = o.review_id"
+            " WHERE o.pr_id = ? AND o.outcome = 'open'",
+            (pr_id,),
+        ).fetchall()
+
+    @_locked
+    def set_outcomes(self, outcomes: list[tuple[int, str]]) -> None:
+        self.conn.executemany(
+            "UPDATE finding_outcomes SET outcome = ?, updated_at = ? WHERE id = ?",
+            [(o, now(), i) for i, o in outcomes],
+        )
+        self.conn.commit()
+
+    @_locked
+    def outcome_rows(self, column: str = "key", since_iso: str = "") -> list[tuple[str, str]]:
+        """(group, outcome) pairs for learning.scores. column: key (agent or
+        agent [lens]) · agent · repo · path."""
+        rows = self.conn.execute(
+            "SELECT agent, lens, repo, file, outcome FROM finding_outcomes WHERE updated_at >= ?", (since_iso,)
+        ).fetchall()
+        from . import learning
+
+        def group(r) -> str:
+            if column == "agent":
+                return r["agent"]
+            if column == "repo":
+                return r["repo"].split("/")[-1]
+            if column == "path":
+                return f"{r['repo'].split('/')[-1]}: {learning.path_group(r['file'])}"
+            return f"{r['agent']} [{r['lens']}]" if r["lens"] else r["agent"]
+
+        return [(group(r), r["outcome"]) for r in rows]
 
     @_locked
     def mark_posted(self, review_id: int, review_url: str) -> None:
@@ -273,11 +410,80 @@ class DB:
             "per_day": per_day,
             "cost_by_repo": [(r.split("/")[-1], c) for r, c in by_repo],
             "by_agent": sorted(agents.items(), key=lambda kv: -kv[1])[:8],
+            **self._spending(),
+            **self._learning(),
+        }
+
+    def _learning(self) -> dict:
+        """What authors did with the findings (called with the lock held)."""
+        from . import learning
+
+        decided = [s for s in learning.scores(self.outcome_rows()) if s.decided]
+        paths = [s for s in learning.scores(self.outcome_rows("path")) if s.decided >= 3]
+        return {
+            "acted": sorted(decided, key=lambda s: (-s.decided, s.key))[:10],
+            "noisy_paths": sorted(paths, key=lambda s: (s.rate, -s.decided))[:5],
+            "outcomes": dict(
+                self.conn.execute("SELECT outcome, COUNT(*) FROM finding_outcomes GROUP BY outcome").fetchall()
+            ),
+        }
+
+    def _spending(self) -> dict:
+        """Where the money goes: by model, by PR size, and this month's pace.
+        Called with the lock held (from dashboard)."""
+        from calendar import monthrange
+        from datetime import UTC, datetime
+
+        now = datetime.now().astimezone()
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        month = self.conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM reviews WHERE created_at >= ?",
+            (start.astimezone(UTC).isoformat(timespec="seconds"),),
+        ).fetchone()[0]
+        days_in = monthrange(now.year, now.month)[1]
+        elapsed = max((now - start).total_seconds() / 86400, 1.0)
+        models: dict[str, float] = {}
+        agents: dict[str, float] = {}
+        tiers: dict[str, list[float]] = {}
+        for out, cost, kind in self.conn.execute(
+            "SELECT output_json, cost_usd, kind FROM reviews WHERE cost_usd > 0 ORDER BY id DESC LIMIT 500"
+        ):
+            try:
+                meta = json.loads(out or "{}").get("meta", {})
+            except ValueError:
+                continue
+            for m, c in (meta.get("models") or {}).items():
+                name = next((k for k in ("opus", "sonnet", "haiku", "fable") if k in m), m)
+                models[name] = models.get(name, 0) + float(c or 0)
+            for a, c in (meta.get("agent_costs") or {}).items():
+                agents[a] = agents.get(a, 0) + float(c or 0)
+            if kind == "initial" and meta.get("tier"):
+                tiers.setdefault(meta["tier"], []).append(float(cost))
+        return {
+            "month": month,
+            "month_projected": month / elapsed * days_in,
+            "cost_by_model": sorted(models.items(), key=lambda kv: -kv[1]),
+            "cost_by_agent": sorted(agents.items(), key=lambda kv: -kv[1])[:8],
+            "avg_by_tier": [
+                (t, sum(tiers[t]) / len(tiers[t]), len(tiers[t]))
+                for t in ("small", "medium", "large", "x-large")
+                if t in tiers
+            ],
         }
 
     @_locked
     def total_cost(self) -> float:
         return self.conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM reviews").fetchone()[0]
+
+    @_locked
+    def avg_cost_for_tier(self, tier: str, last: int = 20, kind: str = "initial") -> tuple[float, int]:
+        """Average cost of the latest reviews of one kind in a size tier, and how many."""
+        rows = self.conn.execute(
+            "SELECT cost_usd FROM reviews WHERE kind = ? AND cost_usd > 0"
+            " AND json_extract(output_json, '$.meta.tier') = ? ORDER BY id DESC LIMIT ?",
+            (kind, tier, last),
+        ).fetchall()
+        return (sum(r[0] for r in rows) / len(rows) if rows else 0.0), len(rows)
 
     @_locked
     def cost_since(self, iso_utc: str) -> float:

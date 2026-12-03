@@ -150,6 +150,8 @@ class ClaudeResult:
     session_id: str | None = None
     # Cost per model, e.g. {"claude-opus-…": 1.2, "claude-sonnet-…": 0.3}.
     models: dict[str, float] = field(default_factory=dict)
+    # Cost per agent session (Python orchestration only).
+    agents: dict[str, float] = field(default_factory=dict)
 
 
 def session_env(cfg: ClaudeConfig) -> dict[str, str]:
@@ -236,23 +238,31 @@ def build_prompt(
     )
 
 
-def build_command(cfg: ClaudeConfig, prompt: str, plugin_dirs: list[Path] = ()) -> list[str]:
-    cmd = [
-        *compat.command(cfg.bin),
-        "-p",
-        prompt,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--json-schema",
-        json.dumps(REVIEW_SCHEMA),
-        "--permission-mode",
-        cfg.permission_mode,
-    ]
+_DEFAULT = object()
+
+
+def build_command(
+    cfg: ClaudeConfig,
+    prompt: str,
+    plugin_dirs: list[Path] = (),
+    *,
+    schema: dict | object | None = _DEFAULT,
+    model: str = "",
+    effort: str = "",
+) -> list[str]:
+    """`schema` defaults to the full review schema (the single-session orchestrator);
+    None asks for plain text. `model` overrides [claude] model for this session."""
+    cmd = [*compat.command(cfg.bin), "-p", prompt, "--output-format", "stream-json", "--verbose"]
+    schema = REVIEW_SCHEMA if schema is _DEFAULT else schema
+    if schema is not None:
+        cmd += ["--json-schema", json.dumps(schema)]
+    cmd += ["--permission-mode", cfg.permission_mode]
     for d in plugin_dirs:
         cmd += ["--plugin-dir", str(d)]
-    if cfg.model:
-        cmd += ["--model", cfg.model]
+    if model or cfg.model:
+        cmd += ["--model", model or cfg.model]
+    if effort:
+        cmd += ["--effort", effort]
     if cfg.fallback_model:
         cmd += ["--fallback-model", cfg.fallback_model]
     if cfg.max_budget_usd > 0:
@@ -389,17 +399,44 @@ class AgentTracker:
         return [a for a in describe(event)]
 
 
-def run(
+@dataclass
+class Session:
+    """One finished `claude -p` session."""
+
+    final: dict
+    # Full text each Skill tool returned to this session, by skill name.
+    skill_results: dict[str, str]
+    duration_s: float
+
+    @property
+    def cost(self) -> float:
+        return float(self.final.get("total_cost_usd") or 0)
+
+
+def tool_result_text(c: dict) -> str:
+    raw = c.get("content")
+    return raw if isinstance(raw, str) else " ".join(x.get("text", "") for x in raw or [] if isinstance(x, dict))
+
+
+def run_session(
     cfg: ClaudeConfig,
     prompt: str,
     cwd: Path,
+    *,
     plugin_dirs: list[Path] = (),
+    schema: dict | object | None = _DEFAULT,
+    model: str = "",
+    effort: str = "",
     on_activity: Callable[[Activity], None] | None = None,
-) -> ClaudeResult:
+    agent: str = "",
+) -> Session:
+    """Run one headless session to its result event. `agent` names every
+    activity line of a session that *is* one agent (not an orchestrator)."""
     started = time.monotonic()
+    skill_results: dict[str, str] = {}
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
         proc = subprocess.Popen(
-            build_command(cfg, prompt, plugin_dirs),
+            build_command(cfg, prompt, plugin_dirs, schema=schema, model=model, effort=effort),
             cwd=cwd,
             env=session_env(cfg),
             stdin=subprocess.DEVNULL,
@@ -422,9 +459,17 @@ def run(
                     continue
                 if event.get("type") == "result":
                     final = event
-                elif on_activity:
-                    for a in tracker.activities(event):
-                        on_activity(Activity(a.kind, _relative(a.text, cwd), a.agent))
+                    continue
+                if event.get("type") == "user" and event.get("parent_tool_use_id") is None:
+                    content = event.get("message", {}).get("content")
+                    for c in content if isinstance(content, list) else []:
+                        if c.get("type") == "tool_result" and c.get("tool_use_id") in tracker.agents:
+                            skill_results[tracker.agents[c["tool_use_id"]]] = tool_result_text(c)
+                acts = tracker.activities(event)
+                if on_activity:
+                    for a in acts:
+                        name = agent if agent and a.agent in ("", "orchestrator") else a.agent
+                        on_activity(Activity(a.kind, _relative(a.text, cwd), name))
             proc.wait()
         finally:
             timed_out = not timer.is_alive() and proc.returncode not in (0, None) and final is None
@@ -436,7 +481,19 @@ def run(
         if final is None:
             err.seek(0)
             raise ClaudeError(f"claude exited {proc.returncode} without a result: {err.read()[-1500:]}")
+    return Session(final=final, skill_results=skill_results, duration_s=time.monotonic() - started)
 
+
+def run(
+    cfg: ClaudeConfig,
+    prompt: str,
+    cwd: Path,
+    plugin_dirs: list[Path] = (),
+    on_activity: Callable[[Activity], None] | None = None,
+) -> ClaudeResult:
+    """The single-session review: one orchestrator that runs and merges every agent."""
+    started = time.monotonic()
+    final = run_session(cfg, prompt, cwd, plugin_dirs=plugin_dirs, on_activity=on_activity).final
     cost = final.get("total_cost_usd")
     out = final.get("structured_output")
     if final.get("is_error") or not isinstance(out, dict):

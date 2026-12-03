@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0
+
+Python orchestrates, the bot learns what your team acts on, and it starts live.
+
+- **Python is the orchestrator** (`[claude] orchestrator = "python"`). Each agent is its own `claude -p` session, started in parallel by Python. Plugin agents run with their `SKILL.md` as the prompt on their `model:`; built-in `code-review` is started by one thin launcher (a forked built-in skill runs on its parent's model, measured). Python parses each agent's JSON, merges and de-duplicates findings, writes the summary, works out the overall test status from the suites (a suite failing for reasons outside the PR no longer reads as "Tests: failed"), and decides. No Claude session is paid to coordinate. `orchestrator = "claude"` keeps the old single session (routines use it).
+- **Verifier only when needed.** Important findings from agents not in `trusted_agents` go to one short session (`verify_model`, `verify_effort`) that confirms, downgrades or drops them. Broken team rules stay blocking. On re-reviews, a Sonnet follow-up session (`followup_model`) checks which previous findings were fixed.
+- **Security on Sonnet.** `review-agents:security` replaces the built-in `security-review`, which ran inside the orchestrator on Opus and returned free text.
+- **Tiers.** The combined `specialists` agent now covers PRs under 3,000 lines (on a 3,169-line PR, 5 of the 9 separate agents found nothing). New `first_review_effort_by_tier`; x-large PRs (3,000+) run code-review at medium by default.
+- **Learning loop** (`learning.py`, `[learning]`): every posted finding ends up fixed, pushed back, ignored or dropped, from re-reviews and GitHub threads; no tokens. `reviewer-bot quality` and the dashboard show the act-on rate per agent, lens, repo and path. Non-blocking findings from checks the team rarely acts on are collapsed (`demote_below`); opt-in `skip_below` stops running them. Existing posted reviews are backfilled.
+- **Cost, visible:** `P` (and `reviewer-bot plan`) shows what a PR's review would run and roughly cost, decided in Python. The dashboard adds this month's spend and pace, and cost by model, agent and PR size. Each review shows its cost per agent and per model. New `[budget] max_usd_per_month`, shown in the top bar.
+- **Live by default.** `init` no longer writes `dry_run = true`; start with `--dry-run` (or set it) to post nothing.
+- Measured on two real PRs, same commits, dry run: a 3,169-line PR went $5.38 (0.7) → $3.48 (0.8) → **$2.97**; a 168-line PR $1.36 (0.8) → **$0.92–0.96**.
+
 ## 0.9.0
 
 Cheaper small PRs, and more of the work done in Python.

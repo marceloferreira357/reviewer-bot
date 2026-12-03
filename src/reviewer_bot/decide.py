@@ -92,9 +92,12 @@ def build_payload(
 
     `verdict.event` stays the logical verdict; the posted event can be softened
     to COMMENT by config."""
-    inline, elsewhere = [], []
+    inline, elsewhere, quiet = [], [], []
     for f in output.get("findings", []):
         if min_comment_severity == "important" and f["severity"] != "important":
+            continue
+        if f.get("demoted"):
+            quiet.append(f)
             continue
         line = f.get("line")
         if inline_comments and line and line in commentable.get(f["file"], set()):
@@ -128,6 +131,13 @@ def build_payload(
     if elsewhere:
         parts.append(
             "**Findings outside the diff:**\n" + "\n".join(f"- {_where(f)} {_comment_body(f)}" for f in elsewhere)
+        )
+    if quiet:
+        parts.append(
+            f"<details><summary>{len(quiet)} more suggestion{'s' if len(quiet) != 1 else ''} "
+            "(from checks this team rarely acts on)</summary>\n\n"
+            + "\n".join(f"- {_where(f)} {_comment_body(f)}" for f in quiet)
+            + "\n\n</details>"
         )
     if signature:
         parts.append(signature)

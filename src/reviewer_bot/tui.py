@@ -30,7 +30,7 @@ from textual.widgets import DataTable, Footer, Input, Markdown, RichLog, Static,
 
 from . import claude_runner, compat, effects, workspace
 from . import help as help_text
-from .bot import Bot, CycleLocked, Reporter, cycle_lock, spent_today
+from .bot import Bot, CycleLocked, Reporter, cycle_lock, spent_this_month, spent_today
 from .config import Config
 from .db import DB
 from .github import GitHub, rate_limited
@@ -464,9 +464,10 @@ class DashboardScreen(FadeModal):
     BOX = "#dash-box"
     BINDINGS = [Binding("escape,d,q", "close", "Close")]
 
-    def __init__(self, db: DB, animate: bool = True) -> None:
+    def __init__(self, db: DB, animate: bool = True, monthly_cap: float = 0.0) -> None:
         super().__init__()
         self.data = db.dashboard()
+        self.monthly_cap = monthly_cap
         self.frame = 0 if animate else 99
 
     def compose(self) -> ComposeResult:
@@ -529,7 +530,49 @@ class DashboardScreen(FadeModal):
         t.append(self.bar(d["changes"], total, 50, grow), style=BAD)
         t.append(f"  ✔ {d['approved']}  ✖ {d['changes']}\n", style=MUTED)
 
+        heading("Spending")
+        t.append("  this month ", style=MUTED)
+        t.append(f"${d['month']:.2f}", style=f"bold {CLAY}")
+        t.append("   on pace for ", style=MUTED)
+        t.append(f"${d['month_projected']:.2f}", style="bold")
+        cap = self.monthly_cap
+        t.append(f" / ${cap:g}\n" if cap else " / ∞\n", style=MUTED)
+        if d["avg_by_tier"]:
+            t.append("  per first review  ", style=MUTED)
+            for tier, avg, count in d["avg_by_tier"]:
+                t.append(f"{tier} ", style=MUTED)
+                t.append(f"${avg:.2f}", style="bold")
+                t.append(f" ({count})   ", style=MUTED)
+            t.append("\n")
+
+        heading("Findings authors act on")
+        oc = d["outcomes"]
+        decided = sum(oc.get(k, 0) for k in ("fixed", "pushed_back", "ignored"))
+        if not decided:
+            t.append(
+                "  learning: nothing decided yet. A finding counts once a re-review finds it fixed,\n"
+                "  or its PR merges or closes.\n",
+                style=MUTED,
+            )
+        else:
+            t.append(f"  {oc.get('fixed', 0)} fixed · {oc.get('pushed_back', 0)} pushed back · ", style=MUTED)
+            t.append(f"{oc.get('ignored', 0)} ignored · {oc.get('open', 0)} still open\n", style=MUTED)
+            for s in d["acted"]:
+                t.append(f"  {s.key[:26]:<26} ", style=MUTED)
+                color = OK if s.rate >= 0.5 else (WARN if s.rate >= 0.2 else BAD)
+                t.append(self.bar(s.rate, 1, 30, grow), style=color)
+                t.append(f" {s.rate:.0%}", style="bold")
+                t.append(f" of {s.decided}\n", style=MUTED)
+            if d["noisy_paths"]:
+                t.append("  noisiest paths  ", style=MUTED)
+                t.append(
+                    "   ".join(f"{s.key} {s.rate:.0%} of {s.decided}" for s in d["noisy_paths"][:3]) + "\n",
+                    style=WARN,
+                )
+
         for title, rows, color, fmt in (
+            ("Cost by model", d["cost_by_model"], CLAY, "${:.2f}"),
+            ("Cost by agent", d["cost_by_agent"], CLAY_LIGHT, "${:.2f}"),
             ("Cost by repo", d["cost_by_repo"], CLAY_LIGHT, "${:.2f}"),
             ("Findings by agent", d["by_agent"], CLAY, "{:g}"),
         ):
@@ -562,6 +605,90 @@ class ConfirmScreen(FadeModal):
 
     def action_answer(self, value: bool) -> None:
         self.dismiss(value)
+
+
+class PlanScreen(FadeModal):
+    """P: what a review of the selected PR would do, before any token is spent."""
+
+    BOX = "#plan-box"
+    BINDINGS = [Binding("escape,P,q", "close", "Close"), Binding("R", "review", "Review now")]
+
+    def __init__(self, bot: Bot, url: str) -> None:
+        super().__init__()
+        self.bot, self.url = bot, url
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="plan-box"):
+            yield Static(
+                Text.assemble(
+                    ("✻ ", f"bold {CLAY}"),
+                    ("Review plan", "bold"),
+                    ("   decided in Python · no tokens spent · R reviews now · esc closes", MUTED),
+                )
+            )
+            with VerticalScroll():
+                yield Static(Text("  reading the diff…", style=MUTED), id="plan")
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        self.load()
+
+    @work(thread=True, group="plan")
+    def load(self) -> None:
+        try:
+            view = self.render_plan(self.bot.preview(self.url))
+        except Exception as e:
+            view = Text(f"  couldn't plan this PR: {e}", style=BAD)
+        self.app.call_from_thread(self._show, view)
+
+    def _show(self, view: Text) -> None:
+        try:
+            self.query_one("#plan", Static).update(view)
+        except NoMatches:
+            pass
+
+    @staticmethod
+    def render_plan(p: dict) -> Text:
+        t = Text()
+        t.append(f"\n  {p['title']}\n", style="bold")
+        t.append(f"  {p['kind']} · {p['size']} lines to review in {p['files']} files · ", style=MUTED)
+        t.append(f"{p['tier']} PR\n", style=f"bold {CLAY_LIGHT}")
+        if p["too_large"]:
+            t.append("  over the size limit: only a manual review (R) runs it\n", style=WARN)
+        t.append("\n  Agents\n", style=f"bold {CLAY}")
+        for name, model, required in p["agents"]:
+            t.append(f"    {name.split(':')[-1]:<20}", style="bold")
+            t.append(f"{model:<22}", style=CLAY_LIGHT if "sonnet" in model else MUTED)
+            t.append("required\n" if required else "\n", style=MUTED)
+        if not p["agents"]:
+            t.append("    none apply\n", style=MUTED)
+        how = (
+            "Python starts each agent and merges the results"
+            if p["orchestrator"] == "python"
+            else ("one Claude orchestrator session runs them")
+        )
+        t.append(f"    {how}\n", style=MUTED)
+        t.append("\n  Tests\n", style=f"bold {CLAY}")
+        if p["test_kinds"]:
+            for kind, reasons in p["test_kinds"].items():
+                t.append(f"    {kind:<12}", style="bold")
+                why = reasons[-1] if reasons else ""
+                t.append(f"{why[:64] + ('…' if len(why) > 64 else '')}\n", style=MUTED)
+        else:
+            why = {"ci": "from the PR's CI checks", "off": "tests are off"}.get(p["tests_mode"]) or (
+                p["tests_note"] or "no test kind applies"
+            )
+            t.append(f"    none run here: {why}\n", style=MUTED)
+        t.append("\n  Estimated cost  ", style=f"bold {CLAY}")
+        t.append(f"~${p['estimate']:.2f}", style="bold")
+        t.append(f"   {p['estimate_basis']}\n", style=MUTED)
+        return t
+
+    def action_review(self) -> None:
+        self.dismiss("review")
+
+    def action_close(self) -> None:
+        self.dismiss()
 
 
 class SettingsScreen(FadeModal):
@@ -718,6 +845,7 @@ class ReviewerApp(App):
         Binding("z", "snooze", "Snooze", show=False, id="snooze"),
         Binding("i", "ignore", "Ignore", show=False, id="ignore"),
         Binding("d", "dashboard", "Dashboard", show=False, id="dashboard"),
+        Binding("P", "plan", "Plan", show=False, id="plan"),
         Binding("s", "settings", "Settings", show=False, id="settings"),
         Binding("j", "move(1)", show=False, id="move_down"),
         Binding("k", "move(-1)", show=False, id="move_up"),
@@ -746,6 +874,7 @@ class ReviewerApp(App):
         self.frame = 0  # 10 per second, for animations
         self.quitting = False
         self.cost_today = 0.0
+        self.cost_month = 0.0
         self.cost_total = 0.0
         self.last_detail_url: str | None = None
         self.motion = not cfg.ui.reduced_motion
@@ -817,6 +946,7 @@ class ReviewerApp(App):
 
     def refresh_costs(self) -> None:
         self.cost_today = spent_today(self.db)
+        self.cost_month = spent_this_month(self.db)
         self.cost_total = self.db.total_cost()
 
     def refresh_stats(self, recount: bool = False) -> None:
@@ -990,6 +1120,10 @@ class ReviewerApp(App):
         t.append("   today ", style=MUTED)
         t.append(f"${self.cost_today:.2f}", style=BAD if cap and self.cost_today >= cap else "bold")
         t.append(f" / ${cap:g}" if cap else " / ∞", style=MUTED)
+        mcap = self.cfg.budget.max_usd_per_month
+        t.append("   month ", style=MUTED)
+        t.append(f"${self.cost_month:.2f}", style=BAD if mcap and self.cost_month >= mcap else "bold")
+        t.append(f" / ${mcap:g}" if mcap else "", style=MUTED)
         t.append(f"   total ${self.cost_total:.2f}", style=MUTED)
         mode = self.cfg.tests.mode
         t.append("   🧪 ", style=MUTED)
@@ -1150,6 +1284,7 @@ class ReviewerApp(App):
                     ("skills       ", MUTED),
                     (", ".join(s.split(":")[-1] for s in json.loads(last["skills"] or "[]")), CLAY_LIGHT),
                 ),
+                *self._cost_lines(last),
                 Text.assemble(
                     ("tests        ", MUTED),
                     (
@@ -1650,8 +1785,48 @@ class ReviewerApp(App):
         )
         self.refresh_prs()
 
+    @staticmethod
+    def _cost_lines(review) -> list[Text]:
+        """Where a review's money went: per agent session (Python orchestration)
+        and per model."""
+        try:
+            meta = json.loads(review["output_json"] or "{}").get("meta", {})
+        except (ValueError, IndexError, KeyError):
+            return []
+        out = []
+        agents = meta.get("agent_costs") or {}
+        if agents:
+            line = Text("cost         ", style=MUTED)
+            for i, (name, c) in enumerate(sorted(agents.items(), key=lambda kv: -kv[1])):
+                line.append(("  " if i else "") + name, style=CLAY_LIGHT)
+                line.append(f" ${c:.2f}", style=MUTED)
+            out.append(line)
+        models = meta.get("models") or {}
+        if models:
+            line = Text("models       ", style=MUTED)
+            for i, (m, c) in enumerate(sorted(models.items(), key=lambda kv: -kv[1])):
+                short = next((k for k in ("opus", "sonnet", "haiku", "fable") if k in m), m)
+                line.append(("  " if i else "") + short, style=CLAY_LIGHT)
+                line.append(f" ${c:.2f}", style=MUTED)
+            if meta.get("tier"):
+                line.append(f"   · {meta['tier']} PR, {meta.get('size', '?')} lines", style=MUTED)
+            out.append(line)
+        return out
+
     def action_dashboard(self) -> None:
-        self.push_screen(DashboardScreen(self.db, animate=self.motion))
+        self.push_screen(DashboardScreen(self.db, animate=self.motion, monthly_cap=self.cfg.budget.max_usd_per_month))
+
+    def action_plan(self) -> None:
+        url = self.selected_url()
+        if not url:
+            self.notify("Select a PR first.", timeout=3)
+            return
+
+        def after(choice: str | None) -> None:
+            if choice == "review":
+                self.action_review_selected()
+
+        self.push_screen(PlanScreen(self.bot, url), after)
 
     def action_cycle_tests(self) -> None:
         """local → ci → off: e.g. ci on battery (nothing runs locally)."""

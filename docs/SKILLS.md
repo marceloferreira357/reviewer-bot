@@ -1,15 +1,24 @@
 # Review agents (skills)
 
-A review is one headless Claude Code **orchestrator** session. It launches the
-agents listed in `[[skills]]` through the Skill tool, **all in parallel**, and
-merges their findings. **Python decides which agents apply** from the PR's
-changed files before Claude starts, so an agent that doesn't apply costs
-nothing.
+**Python is the orchestrator** (`[claude] orchestrator = "python"`). It decides
+which agents in `[[skills]]` apply from the PR's changed files and size, then
+starts each one as its own headless Claude session, **all in parallel**:
+
+- a plugin agent (one whose `SKILL.md` Python can read) runs with its `SKILL.md`
+  as the prompt, on the `model:` its frontmatter names;
+- a built-in skill (`code-review`) is started through the Skill tool by one thin
+  launcher session on `[claude] model`, because a forked built-in skill runs on
+  its parent's model.
+
+Python reads each agent's final JSON, merges and de-duplicates the findings,
+writes the summary and decides the verdict. An agent that doesn't apply never
+starts. `orchestrator = "claude"` brings back the single orchestrator session.
 
 | Agent | Source | Runs when |
 |---|---|---|
 | `code-review` | built into Claude Code | every review (required) |
-| `security-review` | built into Claude Code | changed paths match auth, permissions, SQL, migrations, secrets, controllers, webhooks… (first review only) |
+| `review-agents:security` | `plugins/review-agents` | changed paths match auth, permissions, SQL, migrations, secrets, controllers, webhooks… (first review only) |
+| `review-agents:specialists` | `plugins/review-agents` | code changed, under 3,000 lines: every lens below in one pass (first review only) |
 | `review-agents:engineering` | `plugins/review-agents` | code files changed (first review only) |
 | `review-agents:test-gaps` | `plugins/review-agents` | code files changed (first review only) |
 | `review-agents:run-tests` | `plugins/review-agents` | a test plan exists (required) |
@@ -45,8 +54,15 @@ Every agent must end with one fenced JSON array of findings, or `(none)`:
 ```
 
 `severity` is `important` (blocks: request changes), `pre_existing` or `nit`.
-The orchestrator tags each finding with the agent that reported it, so the
-GitHub comment shows where it came from.
+Python tags each finding with the agent that reported it, so the GitHub
+comment shows where it came from. An agent whose answer has no parseable JSON
+(and no `(none)`) counts as not run; if it's `required`, the review fails and
+is retried.
+
+Important findings from agents not in `[claude] trusted_agents` (default:
+`code-review`) go to a **verifier** session (`verify_model`, `verify_effort`)
+that confirms, downgrades or drops each one. A finding that a stated team rule
+is broken is confirmed whenever the code really breaks it.
 
 ## Your team's house rules
 
@@ -83,4 +99,7 @@ commands and instructions.
 3. Try it on a PR without posting: `uv run reviewer-bot --dry-run review <pr url>`.
    You can also use it in your own sessions: `claude --plugin-dir plugins/<plugin>`.
 
-Built-in skills (`code-review`, `security-review`) need only step 2.
+Built-in skills (`code-review`, `security-review`) need only step 2. Their
+answer must end with the JSON contract above for Python to read it;
+`code-review` does. `security-review` runs inside the launcher and returns free
+text, so the `review-agents:security` agent replaces it by default.

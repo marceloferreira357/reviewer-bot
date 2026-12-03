@@ -407,7 +407,7 @@ def test_plugin_actions_keymap_and_custom_theme(world, monkeypatch):
 
 
 def test_search_snooze_ignore_dashboard_palette_and_themes(world):
-    from reviewer_bot.tui import DashboardScreen, ReviewerCommands
+    from reviewer_bot.tui import DashboardScreen, PlanScreen, ReviewerCommands
 
     world.open_pr(7, title="feat: checkout redesign", author="kai")
     world.open_pr(8, "8\n", title="fix: invoice rounding", author="sam")
@@ -457,6 +457,15 @@ def test_search_snooze_ignore_dashboard_palette_and_themes(world):
             seen["dash_text"] = str(app.screen.query_one("#dash").render())
             await pilot.press("escape")
 
+            # P review plan: decided in Python, no Claude call
+            calls_before = len(world.claude_calls())
+            await pilot.press("P")
+            await wait_for(pilot, lambda: "Estimated cost" in str(app.screen.query_one("#plan").render()))
+            seen["plan"] = isinstance(app.screen, PlanScreen)
+            seen["plan_text"] = str(app.screen.query_one("#plan").render())
+            seen["plan_calls"] = len(world.claude_calls()) - calls_before
+            await pilot.press("escape")
+
             # themes cycle through all built-ins
             names = set()
             for _ in range(5):
@@ -472,6 +481,8 @@ def test_search_snooze_ignore_dashboard_palette_and_themes(world):
     run(scenario())
     assert seen["search"] == 1 and seen["cleared"] == 2
     assert "snoozed" in seen["snoozed"] and "ignored" in seen["ignored"]
-    assert seen["dash"]
+    assert seen["dash"] and "Spending" in seen["dash_text"] and "this month" in seen["dash_text"]
+    assert seen["plan"] and "small PR" in seen["plan_text"] and "code-review" in seen["plan_text"]
+    assert seen["plan_calls"] == 0
     assert {"claude", "claude-light", "midnight", "paper", "high-contrast"} <= seen["themes"]
     assert any("Snooze" in (t or "") for t in seen["palette"])

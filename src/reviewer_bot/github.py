@@ -133,6 +133,50 @@ class GitHub:
       }
     }"""
 
+    THREADS = """
+    query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          reviewThreads(first: 100) {
+            nodes {
+              isResolved path line
+              comments(first: 20) { nodes { body author { login } } }
+            }
+          }
+        }
+      }
+    }"""
+
+    def review_threads(self, url: str) -> list[dict]:
+        """Inline-comment threads of a PR: path, line, resolved, and each
+        comment's body and author. [] when GraphQL isn't available; learning
+        then falls back to merged = ignored."""
+        if self.rest_only:
+            return []
+        repo, number = parse_url(url)
+        owner, name = repo.split("/", 1)
+        try:
+            out = self._run(
+                "api", "graphql", "-f", f"query={self.THREADS}",
+                "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={number}",
+            )  # fmt: skip
+            nodes = json.loads(out)["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+        except (GhError, KeyError, TypeError, ValueError):
+            return []
+        return [
+            {
+                "path": n.get("path"),
+                "line": n.get("line"),
+                "isResolved": bool(n.get("isResolved")),
+                "comments": [
+                    {"body": c.get("body") or "", "author": (c.get("author") or {}).get("login", "")}
+                    for c in (n.get("comments") or {}).get("nodes") or []
+                ],
+            }
+            for n in nodes
+            if n
+        ]
+
     def _rerequested(self) -> list[dict]:
         """Open PRs that requested your review *again* after you reviewed them.
 

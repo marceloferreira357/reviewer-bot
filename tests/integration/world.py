@@ -72,7 +72,7 @@ class World:
         self.write_config()
 
     # ------------------------------------------------------------ config
-    def write_config(self, extra: str = "") -> Path:
+    def write_config(self, extra: str = "", orchestrator: str = "claude") -> Path:
         body = f"""
         data_dir = {json.dumps(str(self.data))}
         checkouts_root = {json.dumps(str(self.checkouts))}
@@ -84,6 +84,7 @@ class World:
         [claude]
         bin = {json.dumps(str(FAKES / "fake_claude.py"))}
         timeout_minutes = 2
+        orchestrator = "{orchestrator}"
 
         [ui]
         animate_splash = false

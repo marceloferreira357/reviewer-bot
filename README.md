@@ -31,10 +31,11 @@ and approves or requests changes from your account. When the author pushes fixes
 <td width="50%" valign="top">
 
 **🤖 A team of agents per PR**<br>
-An orchestrator launches its specialist agents **in parallel**:
-correctness, security, engineering practices, test gaps, a test runner, a
-regression checker, and any agents your plugins add (your team's house rules, say). Several PRs are reviewed at once, and
-you can watch every agent work live.
+Python launches the review agents **in parallel**, each in its own Claude
+session: correctness, security, the specialist lenses (engineering, callers,
+test gaps, performance, API contracts, docs…), a test runner, and any agents
+your plugins add (your team's house rules, say). Several PRs are reviewed at
+once, and you can watch every agent work live.
 
 </td>
 <td width="50%" valign="top">
@@ -124,10 +125,11 @@ uv run reviewer-bot          # start the app (q to quit)
 ```
 
 > [!TIP]
-> `init` starts you in **dry run**: the bot reviews everything and posts nothing.
-> Read its verdicts for a few days. Then publish one review with
-> `uv run reviewer-bot post repo#N`, or press **`m`** in the app to go live.
-> Reviews it already made are posted as they are, with no new Claude run.
+> The bot starts **live**: it posts reviews as you. Want to watch it first?
+> Start it with `uv run reviewer-bot --dry-run` (or set `dry_run = true`): it
+> reviews everything and posts nothing. Publish one review with
+> `uv run reviewer-bot post repo#N`, or press **`m`** in the app to go live;
+> reviews it already made are posted as they are, with no new Claude run.
 
 `uv run reviewer-bot doctor` checks your machine at any time: Python, git,
 your `gh` login, Claude Code, your clones folder, plugins and the data folder.
@@ -148,9 +150,10 @@ flowchart LR
     C -- yes --> P[Python plans the tests<br/>and picks the agents]
     P --> D[throwaway worktree of<br/>your clone at the PR head]
     D --> O
-    subgraph O [orchestrator: one Claude session per PR · PRs in parallel]
+    subgraph O [Python starts one Claude session per agent · PRs in parallel]
         direction TB
-        S1[code-review] & S2[security-review] & S3[house-rules] & S4[engineering] & S5[test-gaps] & S6[run-tests] & S7[regression-check] --> M[merge findings]
+        S1[code-review] & S2[security] & S3[house-rules] & S4[specialists] & S6[run-tests] --> M[Python merges findings]
+        M -. important finding from a Sonnet agent .-> V[verifier]
     end
     O --> F{Python decides}
     F -- blockers --> G([✖ Request changes])
@@ -176,30 +179,33 @@ you, and `[verdict]` changes which findings block
 
 <img src="docs/images/agents.svg" alt="the Agents view: a review's pipeline and each agent's live state">
 
-Press **`a`** for the orchestrator view. Each running review shows its pipeline
+Press **`a`** for the agents view. Each running review shows its pipeline
 (**checkout → agents → merge → verdict**) and one live row per agent: its
 state, time, steps, what it's doing right now, then what it found.
 
 | Agent | Runs when | Looks for |
 |---|---|---|
-| `code-review` | always | correctness bugs (Claude Code's own review skill) |
-| `security-review` | auth, permissions, SQL, secrets, webhooks… change | security issues |
+| `code-review` | always | correctness bugs (Claude Code's own review skill, on your default model) |
+| `security` | auth, permissions, SQL, secrets, webhooks… change | exploitable vulnerabilities the PR introduces |
 | *yours* | as you configure | e.g. your team's house rules, as a private plugin ([guide](docs/PLUGINS.md)) |
-| `specialists` | PRs under 200 lines (first review) | all the lenses below in one Sonnet pass, instead of 5–8 agents |
-| `engineering` | code changes, 200+ lines (first review) | compatibility, error handling, idempotency, data safety, N+1 queries, observability |
-| `test-gaps` | code changes, 200+ lines (first review) | behaviour no test would catch |
+| `specialists` | PRs under 3,000 lines (first review) | all the lenses below in one Sonnet pass, instead of 5–8 agents |
+| `engineering` | code changes, 3,000+ lines (first review) | compatibility, error handling, idempotency, data safety, N+1 queries, observability |
+| `test-gaps` | code changes, 3,000+ lines (first review) | behaviour no test would catch |
 | `run-tests` | a test plan exists | runs the planned suites and reports one result per suite |
-| `regression-check` | code changes, 200+ lines | callers outside the diff that the change breaks |
-| `performance` | code changes, 200+ lines (first review) | N+1s, quadratic work, unbounded reads, missing indexes, memory growth |
-| `accessibility` | UI files change, 200+ lines | WCAG: labels, keyboard access, focus, contrast, ARIA |
-| `api-contract` | routes, schemas, events change, 200+ lines | breaking changes for API consumers, versioning |
-| `dependencies` | manifests or lockfiles change, 200+ lines | new or upgraded packages: need, licence, risk, pinning, lockfile drift |
-| `docs-drift` | code changes, 200+ lines (first review) | README, docs, comments and examples the change made wrong |
+| `regression-check` | code changes, 3,000+ lines | callers outside the diff that the change breaks |
+| `performance` | code changes, 3,000+ lines (first review) | N+1s, quadratic work, unbounded reads, missing indexes, memory growth |
+| `accessibility` | UI files change, 3,000+ lines | WCAG: labels, keyboard access, focus, contrast, ARIA |
+| `api-contract` | routes, schemas, events change, 3,000+ lines | breaking changes for API consumers, versioning |
+| `dependencies` | manifests or lockfiles change, 3,000+ lines | new or upgraded packages: need, licence, risk, pinning, lockfile drift |
+| `docs-drift` | code changes, 3,000+ lines (first review) | README, docs, comments and examples the change made wrong |
 
 Agents that don't apply to a PR never start. Each agent keeps its file reads,
-grep output and test logs in its own context; the orchestrator only reads
-their short results. That's faster and cheaper than one long session. A
-review of a real ~1,000-line PR (11 files) took about 5 minutes and cost about $2.
+grep output and test logs in its own session; Python reads only their final
+JSON, merges it and writes the summary, so no Claude session pays to do that.
+An important finding from a Sonnet agent goes to a short **verifier** session
+on your default model before it can block a PR; most reviews don't need one.
+Press **`P`** on a PR to see which agents it would get, and roughly what it
+would cost, before anything runs.
 
 ### Which PRs it reviews
 
@@ -365,7 +371,7 @@ Plugin config sits in between, and your local file always wins.
 checkouts_root = "~/code"               # where your clones live
 
 [posting]
-dry_run = true
+dry_run = false                         # true, or --dry-run, to post nothing
 
 [schedule]
 active_hours = "08:30-19:00"
@@ -385,24 +391,49 @@ max_usd_per_day = 0                      # 0 = unlimited (∞)
 |---|---|
 | per review | **∞** (`max_usd_per_review = 0`): a review is never cut off half-way; set a number to cap it. Large PRs get 2 hours |
 | per day | **∞** (`max_usd_per_day = 0`); set a number to cap it |
+| per month | **∞** (`max_usd_per_month = 0`); set a number to cap it, shown in the top bar |
 | per check | 3 reviews (`max_reviews_per_cycle`); the rest queue for the next check |
 
-The top bar shows today's spend and the total; `status`, `export` and the
-stats dashboard (`d`) break it down.
+The top bar shows today's and this month's spend; `status`, `export` and the
+stats dashboard (`d`) break it down by model, by agent and by PR size, with
+this month's pace.
 
 How a review stays cheap without getting worse:
 
-- **Right model per agent.** The orchestrator and `code-review` (and
-  `security-review`) run on your default model. The specialist agents run on
-  Sonnet (`model: sonnet` in their `SKILL.md`), and the orchestrator re-checks
-  every important finding they report before it counts.
+- **Python orchestrates.** Python starts every agent, reads its JSON, merges
+  and de-duplicates findings, writes the summary and decides the verdict. No
+  Claude session is paid to coordinate (`[claude] orchestrator = "python"`).
+- **Right model per agent.** `code-review` runs on your default model. Every
+  other agent runs on Sonnet (`model: sonnet` in its `SKILL.md`), and only
+  their important findings are re-checked, by a short verifier session.
 - **Agents sized to the PR.** Every agent pays to load its own context, so a
-  PR under 200 changed lines gets one combined `specialists` agent (all eight
-  lenses in one pass) instead of eight separate ones. From 200 lines, each
-  specialist runs on its own (`min_changed_lines` / `max_changed_lines`).
+  PR under 3,000 changed lines gets one combined `specialists` agent (all
+  eight lenses in one pass) instead of eight. Bigger PRs get the separate
+  specialists (`min_changed_lines` / `max_changed_lines`).
+- **Python does the groundwork.** Callers of changed names and the specs for
+  each changed file are found with `git grep` and handed to the agents.
 - **Lean sessions.** Your personal Claude settings, hooks, plugins, MCP servers
   and auto-memory stay out of review sessions; each agent would pay for them.
 - **Per-model spend** is stored with every review, so you can see where it went.
+
+### It learns what your team acts on
+
+Every posted finding gets an outcome, worked out in Python from GitHub and the
+bot's own database, with no tokens: **fixed** (a re-review found it resolved),
+**pushed back** (someone replied "won't fix" or "false positive", or resolved
+the thread and merged it unchanged) or **ignored** (the PR merged with it still
+open). That gives each agent, each `specialists` lens, each repo and each path
+an act-on rate:
+
+```sh
+uv run reviewer-bot quality     # or press d in the app
+```
+
+Once an agent or lens has enough history (`min_samples`), the bot acts on it:
+non-blocking findings from checks your team rarely acts on are posted in a
+collapsed section instead of as inline comments (`demote_below`), and, if you
+opt in, a check nobody acts on stops running (`skip_below`). Blocking findings
+are never quieted.
 
 ### Notifications
 

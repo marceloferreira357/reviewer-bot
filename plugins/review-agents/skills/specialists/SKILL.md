@@ -1,18 +1,18 @@
 ---
 name: specialists
-description: One-pass specialist review of a small pull request (engineering practices, callers outside the diff, test gaps, performance, API contracts, docs, dependencies, accessibility). Use for small PRs instead of the separate specialist agents.
+description: One-pass specialist review of a small or medium pull request (engineering practices, callers outside the diff, test gaps, performance, API contracts, docs, dependencies, accessibility). Use for PRs under 3000 changed lines instead of the separate specialist agents.
 context: fork
 agent: general-purpose
 model: sonnet
 ---
 
-# Specialist review (small PRs)
+# Specialist review (small and medium PRs)
 
 Args: the diff to review, as git arguments: a range, optionally with pathspecs. The working directory is a checkout of the PR head, so read the surrounding code from disk.
 
 If the args start with `context=<path>`, that file is the bot's own groundwork, found with `git grep` before you started: the names this PR changes with their uses outside the diff, and the existing specs for each changed file. Read it first (`cat <path>`), then pass only the rest of the args to `git diff`. Search further only for what it doesn't cover.
 
-This one agent does the work of eight specialists, because the PR is small. Another agent already looks for plain logic bugs; don't repeat that. Don't run tests; another agent does that.
+This one agent does the work of eight specialists, because the PR is small or medium-sized. Another agent already looks for plain logic bugs; don't repeat that. Don't run tests; another agent does that.
 
 1. Get the diff once, by itself: `git diff <args>`, passing the args exactly as given. Read the code around each change.
 2. Go through each lens below that applies to what this PR touches. Skip a lens that doesn't apply, and say nothing about it.

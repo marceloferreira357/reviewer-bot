@@ -114,6 +114,22 @@ the stored review is posted as-is, without re-running Claude.
 | `format` | `"slack"` | `slack` sends `{"text": …}`; `json` sends the whole event |
 | `events` | finished, failed | `review_finished` · `review_failed` · `held_for_ci` |
 
+## `[learning]`
+
+The bot learns which of its findings authors act on (no tokens: GitHub data and
+SQLite). Each posted finding ends up **fixed** (a re-review found it resolved),
+**pushed back** (a reply like "won't fix" or "false positive", or a resolved
+thread merged unchanged), **ignored** (merged with it still open) or dropped
+(closed unmerged). `reviewer-bot quality` and the dashboard (`d`) show the
+act-on rate per agent, per lens (`specialists [docs]`), per repo and per path.
+
+| Key | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Track outcomes and use them |
+| `min_samples` | `15` | Decided findings an agent or lens needs before its score is used |
+| `demote_below` | `0.2` | Non-blocking findings from an agent or lens acted on less than this go in a collapsed section instead of inline comments. `0` = never. Blocking findings are never demoted |
+| `skip_below` | `0` (off) | Opt-in: stop running an agent, or a `specialists` lens, acted on less than this. Required agents always run |
+
 ## Profiles (teams and companies)
 
 `profiles/<name>.toml` holds one team's or company's settings: repos, agents,
@@ -129,6 +145,7 @@ logs, worktrees), so several teams can share one install. See
 |---|---|---|
 | `max_usd_per_review` | `0` (∞) | Cap per Claude session (`--max-budget-usd`). `0` = unlimited: a review is never cut off half-way |
 | `max_usd_per_day` | `0` (∞) | No new reviews start after this today. `0` = unlimited, shown as `∞` |
+| `max_usd_per_month` | `0` (∞) | Same, for this calendar month; shown in the top bar |
 | `large_pr_lines` | `3000` | Above this many lines to review, a PR is "large" |
 | `max_usd_per_large_review` | `0` (∞) | Cap for large PRs. `0` = unlimited |
 | `large_pr_timeout_minutes` | `120` | Timeout for large PRs |
@@ -142,11 +159,16 @@ logs, worktrees), so several teams can share one install. See
 | `model` / `fallback_model` | `""` | Empty means your Claude Code default |
 | `first_review_effort` | `"high"` | low · medium · high · xhigh · max |
 | `re_review_effort` | `"medium"` | Re-reviews focus on the delta, so they can be cheaper |
+| `first_review_effort_by_tier` | `{ x-large = "medium" }` | First-review effort for PR size tiers that should differ: `small` (< 200 lines) · `medium` (< 800) · `large` (< 3,000) · `x-large`. E.g. `{ x-large = "medium" }`. code-review's effort is most of a big PR's cost |
 | `timeout_minutes` | `60` | Kills a stuck session |
 | `strict_mcp` | `true` | Loads no MCP servers in reviews (saves tokens every turn) |
 | `permission_mode` | `"auto"` | Lets Claude run tests without prompts; GitHub writes and pushes stay blocked |
 | `setting_sources` | `"project,local"` | Claude settings loaded in reviews. Leaving out `user` keeps your personal hooks, plugins and settings out of every agent's context. `""` loads them all |
 | `disable_auto_memory` | `true` | Keeps your Claude auto-memory out of review sessions |
+| `orchestrator` | `"python"` | `"python"`: Python starts each agent in its own session and merges the results. `"claude"`: one orchestrator session does it (routines use this) |
+| `trusted_agents` | `["code-review"]` | Agents whose important findings aren't re-checked |
+| `verify_model` / `verify_effort` | `""` / `"medium"` | The verifier session for other agents' important findings. Empty model = `model` |
+| `followup_model` | `"sonnet"` | Re-reviews: checks which previous findings the new commits fixed |
 
 ## `[ui]`
 

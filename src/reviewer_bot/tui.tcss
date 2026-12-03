@@ -247,3 +247,13 @@ DashboardScreen {
     background: $surface;
     padding: 0 1;
 }
+
+#plan-box {
+    width: 90%;
+    max-width: 100;
+    height: auto;
+    max-height: 88%;
+    border: heavy $primary;
+    background: $surface;
+    padding: 0 1;
+}

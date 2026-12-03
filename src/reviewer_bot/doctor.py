@@ -158,8 +158,9 @@ def write_local(config_path: Path | None = None, force: bool = False) -> tuple[P
 checkouts_root = "{shown}"
 
 [posting]
-# Start in dry run until you trust the verdicts; press m in the app to go live.
-dry_run = true
+# The bot starts live: it posts reviews as you. To preview first, set this to
+# true or start it with --dry-run; press m in the app to switch.
+dry_run = false
 """,
         encoding="utf-8",
     )
