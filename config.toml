@@ -166,10 +166,17 @@ disable_auto_memory = true
 # Python starts every agent in its own session and merges their JSON, so no
 # Claude session is paid to coordinate. "claude" = one orchestrator session.
 orchestrator = "python"
-# Important findings from other agents are re-checked by a short verifier
-# session before they can block. Empty model = `model` above.
+# Agents Python runs itself (everything but code-review) start without project
+# settings (CLAUDE.md, rules, skill list, hooks) and with only these tools, and
+# read CLAUDE.md themselves when they need it: ~45k fixed tokens per session
+# become ~7k. code-review still loads project settings.
+lean_agents = true
+agent_tools = ["Read", "Grep", "Glob", "Bash"]
+# Important findings are weighed by a short verifier session before they can
+# block (with [verdict] strictness = "strict", only those from agents not in
+# trusted_agents). Empty model = `model` above.
 trusted_agents = ["code-review"]
-verify_model = ""
+verify_model = "sonnet"
 verify_effort = "medium"
 # A high-risk PR's first review gets code-review at least at this effort.
 high_risk_effort = "high"
@@ -187,6 +194,15 @@ team_memory = true      # "by design" / "won't fix" answers become rules for tha
 
 # How the bot decides. A plugin's `verdict` hook can refine this further.
 [verdict]
+# How high the bar to block a PR is:
+#   strict   - every important finding blocks.
+#   balanced - only problems likely to hit real users block; real but rare edge
+#              cases are "should fix" comments, a re-review adds no new blockers
+#              on code the author didn't touch, and a blocker the author answered
+#              ("by design") or resolved stops blocking.
+#   lenient  - like balanced, but only security, data loss, money and a broken
+#              main flow block.
+strictness = "balanced"
 # Finding severities that request changes: important · pre_existing · nit.
 blocking_severities = ["important"]
 # A test suite the PR broke requests changes.

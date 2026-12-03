@@ -76,6 +76,11 @@ def pushback_reply(f: dict, threads: list[dict], me: str = "") -> str:
     return ""
 
 
+def thread_resolved(f: dict, threads: list[dict]) -> bool:
+    t = _thread_for(f, threads)
+    return bool(t and t.get("isResolved"))
+
+
 def outcome_on_close(f: dict, merged: bool, threads: list[dict], me: str = "") -> str:
     """What happened to a still-open finding when its PR merged or closed."""
     t = _thread_for(f, threads)

@@ -559,17 +559,23 @@ class Bot:
         ):
             self.r.note(f'{repo}: learned "{reply[:60]}" for {learning.path_group(f.get("file", ""))}')
 
-    def learn_pushback(self, row, url: str) -> None:
-        """Before a re-review: read the PR's comment threads (one GraphQL call)
-        so findings answered "by design" become pushback and team rules now,
-        not only at merge."""
-        if not (self.cfg.learning.enabled and self.cfg.learning.team_memory):
-            return
+    def learn_pushback(self, row, url: str, previous: list[dict] | None = None) -> int:
+        """Before a re-review: read the PR's comment threads (one GraphQL call).
+        Findings answered "by design" become pushback and team rules now, not
+        only at merge. Unless [verdict] strictness is strict, a previous
+        blocking finding the author answered or resolved stops blocking (it is
+        marked `waived`). Returns how many were waived."""
+        team = self.cfg.learning.enabled and self.cfg.learning.team_memory
+        soften = self.cfg.verdict.strictness != "strict"
+        blockers = [f for f in previous or [] if f.get("severity") == "important" and not f.get("waived")]
+        if not (team or (soften and blockers)):
+            return 0
+        waived = 0
         try:
-            open_rows = self.db.open_findings(row["id"])
-            threads = self.gh.review_threads(url) if open_rows else []
+            open_rows = self.db.open_findings(row["id"]) if team else []
+            threads = self.gh.review_threads(url) if (open_rows or (soften and blockers)) else []
             if not threads:
-                return
+                return 0
             me = self.gh.login()
             settled = []
             for r in open_rows:
@@ -581,8 +587,33 @@ class Bot:
                     self._remember(SimpleNamespace(url=url, repo=row["repo"]), f, reply)
             if settled:
                 self.db.set_outcomes(settled)
+            if soften:
+                for f in blockers:
+                    reply = learning.pushback_reply(f, threads, me)
+                    if reply:
+                        f["waived"] = f'the author answered "{reply[:80]}"'
+                    elif learning.thread_resolved(f, threads):
+                        f["waived"] = "the thread was resolved"
+                    waived += bool(f.get("waived"))
         except Exception as e:
             log.debug("pushback check on %s failed: %s", url, e)
+        if waived:
+            self.r.note(f"{url}: {waived} earlier blocker(s) answered or resolved by the author no longer block")
+        return waived
+
+    def soften_re_review(self, out: dict, delta: list[str] | None) -> int:
+        """On a re-review, don't move the goalposts: a new blocker on a file
+        the author didn't touch since our last review should have been raised
+        the first time, so it is posted as "should fix" instead of blocking."""
+        if self.cfg.verdict.strictness == "strict" or delta is None:
+            return 0
+        touched = set(delta)
+        n = 0
+        for f in out.get("findings", []):
+            if f.get("severity") == "important" and not f.get("advisory") and f.get("file") not in touched:
+                f["waived"] = "on code not changed since the last review"
+                n += 1
+        return n
 
     def apply_flaky(self, out: dict, repo: str) -> None:
         """Record specs that fail on the base branch too, and stop known-flaky
@@ -769,12 +800,13 @@ class Bot:
         )
         effort = self.effort_for(size, bool(prev_sha), risk)
         if prev_sha:
-            self.learn_pushback(row, pr.url)
+            self.learn_pushback(row, pr.url, previous)
         rules = self.db.rules(pr.repo, areas) if self.cfg.learning.team_memory else []
         flaky = list(self.db.flaky(pr.repo, self.cfg.tests.flaky_after))[:20]
         # Re-reviews plan tests from what the author touched since our last
         # review, not the whole PR: a one-line unit fix doesn't re-run e2e.
         plan_files = changed
+        delta = None
         if prev_sha and row["last_file_hashes"]:
             delta = diffutil.delta_files(json.loads(row["last_file_hashes"]), hashes)
             plan_files = diffutil.without_ignored(delta, ignore) or changed
@@ -880,6 +912,7 @@ class Bot:
             prev_sha=prev_sha,
             previous=previous,
             no_tests_reason=no_tests,
+            strictness=self.cfg.verdict.strictness,
         )
         return {
             "pr": pr,
@@ -906,6 +939,7 @@ class Bot:
                 "tier": tier_of(size),
                 "agents": len(skills),
                 "hashes": hashes,
+                "delta": delta,
             },
         }
 
@@ -997,6 +1031,14 @@ class Bot:
         or later from a stored result when CI finishes: no second Claude run."""
         url, previous = pr.url, meta["previous"]
         v = self.cfg.verdict
+        if meta["kind"] == "re_review":
+            moved = self.soften_re_review(out, meta.get("delta"))
+            if moved:
+                self.r.note(f"{pr.repo}#{pr.number}: {moved} new blocker(s) on untouched code posted as should-fix")
+        if self.cfg.claude.orchestrator == "python" and any(
+            orchestrate.blocks_not(f) for f in [*out.get("findings", []), *previous]
+        ):
+            out["summary"] = orchestrate.summary(out.get("findings", []), out.get("tests", {}))
         verdict = decide.decide(
             out,
             previous,
@@ -1021,7 +1063,8 @@ class Bot:
                 "verdict": verdict.event,
                 "files": meta["hashes"] if len(meta["hashes"]) <= 300 else {},
                 "findings": [
-                    {k: f.get(k) for k in ("severity", "file", "line", "summary", "source")} for f in findings
+                    {k: f.get(k) for k in ("severity", "file", "line", "summary", "source", "advisory", "waived")}
+                    for f in findings
                 ][:60],
             }
         remembered = self.drop_remembered(pr.repo, out)

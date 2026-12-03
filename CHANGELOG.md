@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.0
+
+Less strict: only problems likely to hit real users block a PR.
+
+In practice the bot requested changes on most PRs, nearly always for real but rare edge cases (a race under a lock, a retry after a partial failure, an env var that is normally set). New `[verdict] strictness`, `"balanced"` by default:
+
+- **Every blocker is weighed.** The verifier now also checks code-review's important findings, and sorts each into blocks (likely in normal use, with real harm), **should fix** (real, but an edge case or hardening: posted as a comment, doesn't block), nit, or dropped. When unsure, it picks should fix. Old problems a re-review finds again are de-duplicated before the verifier, so it doesn't pay to weigh them.
+- **No moving goalposts.** A re-review doesn't add new blockers on files the author didn't touch since the last review; they are posted as should fix.
+- **Answers count.** A blocker the author answered ("by design", "won't fix") or whose thread they resolved stops blocking at the next re-review, shown as 💬 under "Since the last review".
+- `"lenient"` blocks only security holes, data loss, money errors and a broken main flow; `"strict"` is the old behaviour.
+
+Cheaper again:
+
+- **Lean agent sessions** (`[claude] lean_agents`, `agent_tools`). Every session used to load the repo's project settings: in one repo that is an 85 KB CLAUDE.md, rules and a skill list, ~33k tokens written to cache per session before any work, and re-read on every turn. Agents Python runs itself now start with no project settings and only Read, Grep, Glob and Bash, and are told to grep CLAUDE.md for what they need. A bare session measured $0.13 → $0.01. code-review keeps project settings, since it checks CLAUDE.md rules.
+- **The verifier runs on Sonnet** (`verify_model = "sonnet"`), lean.
+
 ## 0.11.0
 
 More done in Python, for free, and more motion.

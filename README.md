@@ -163,14 +163,18 @@ flowchart LR
 | Situation | Verdict |
 |---|---|
 | Only nits or pre-existing issues | ✔ **Approve**, findings as inline comments |
-| Any blocking finding, from any agent | ✖ **Request changes** |
+| A blocking finding: real, and likely to hit real users | ✖ **Request changes** |
+| Real, but a rare edge case or hardening | ✔ **Approve**, posted as "should fix" |
 | A blocker from the last review that's still unfixed | ✖ **Request changes** |
+| …that the author answered ("by design") or resolved | doesn't block |
+| A new problem a re-review finds on code the author didn't touch since | doesn't block |
 | A test suite the PR broke | ✖ **Request changes** |
 | A test that fails on the base branch too | doesn't block |
 | Tests that couldn't run (no DB, no cloud credentials) | doesn't block; the review says so |
 
 Prefer a gentler bot? `approve_event = "COMMENT"` leaves the final click to
-you, and `[verdict]` changes which findings block
+you, and `[verdict] strictness` (`strict` · `balanced` · `lenient`) sets
+how high the bar to block is
 ([configuration](docs/CONFIGURATION.md)).
 
 <a id="agents"></a>
@@ -307,6 +311,7 @@ feed, help) and press `ctrl+c` or `cmd+c` to copy it. With nothing selected,
 
 ```toml
 [verdict]
+strictness = "balanced"                      # strict · balanced · lenient
 blocking_severities = ["important"]          # which findings request changes
 
 [prompt]

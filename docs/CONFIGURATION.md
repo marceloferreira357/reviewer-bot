@@ -109,6 +109,14 @@ On a laptop, `2 × 2` is a sensible ceiling.
 When a dry-run review is followed by going live, and the PR head hasn't moved,
 the stored review is posted as-is, without re-running Claude.
 
+## `[verdict]`
+
+| Key | Default | What it does |
+|---|---|---|
+| `strictness` | `"balanced"` | How high the bar to block a PR is. `strict`: every important finding blocks. `balanced`: every important finding is weighed by the verifier, and only problems likely to hit real users block; real but rare edge cases (two requests racing, a retry after a partial failure, a normally-set config missing) and hardening are posted as "should fix" and don't block. A re-review doesn't add new blockers on files the author didn't touch since the last review, and a blocker the author answered ("by design", "won't fix") or resolved stops blocking. `lenient`: like balanced, but only security holes, data loss, money errors and a broken main flow block |
+| `blocking_severities` | `["important"]` | Finding severities that request changes |
+| `block_on_test_failures` | `true` | A test suite the PR broke requests changes |
+
 ## `[notify]`
 
 | Key | Default | |
@@ -170,8 +178,10 @@ logs, worktrees), so several teams can share one install. See
 | `setting_sources` | `"project,local"` | Claude settings loaded in reviews. Leaving out `user` keeps your personal hooks, plugins and settings out of every agent's context. `""` loads them all |
 | `disable_auto_memory` | `true` | Keeps your Claude auto-memory out of review sessions |
 | `orchestrator` | `"python"` | `"python"`: Python starts each agent in its own session and merges the results. `"claude"`: one orchestrator session does it (routines use this) |
-| `trusted_agents` | `["code-review"]` | Agents whose important findings aren't re-checked |
-| `verify_model` / `verify_effort` | `""` / `"medium"` | The verifier session for other agents' important findings. Empty model = `model` |
+| `trusted_agents` | `["code-review"]` | With `[verdict] strictness = "strict"`: agents whose important findings aren't re-checked. Other strictness levels weigh every blocker |
+| `verify_model` / `verify_effort` | `"sonnet"` / `"medium"` | The verifier session that weighs important findings before they can block. Empty model = `model` |
+| `lean_agents` | `true` | Agents Python runs itself (all but code-review, plus the verifier and follow-up) start without project settings (CLAUDE.md, `.claude/rules`, the skill list, hooks) and read CLAUDE.md themselves when they need it. A big CLAUDE.md is paid for once per session otherwise: in one repo this cut a session's fixed context from ~45k tokens to ~7k |
+| `agent_tools` | `["Read", "Grep", "Glob", "Bash"]` | The only tools lean agents get |
 | `high_risk_effort` | `"high"` | A high-risk PR's first review runs code-review at least at this effort, whatever its size tier says. `""` = no bump |
 | `followup_model` | `"sonnet"` | Re-reviews: checks which previous findings the new commits fixed |
 

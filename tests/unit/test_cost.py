@@ -101,3 +101,18 @@ class SpecialistModelsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_lean_agent_sessions_skip_project_settings_and_most_tools():
+    from reviewer_bot.claude_runner import build_command
+    from reviewer_bot.config import ClaudeConfig
+
+    cfg = ClaudeConfig()
+    lean = build_command(cfg, "p", schema=None, lean=True)
+    assert lean[lean.index("--setting-sources") + 1] == ""
+    assert lean[lean.index("--tools") + 1] == "Read,Grep,Glob,Bash"
+    full = build_command(cfg, "p", schema=None)
+    assert full[full.index("--setting-sources") + 1] == "project,local" and "--tools" not in full
+    off = build_command(ClaudeConfig(lean_agents=False), "p", schema=None, lean=True)
+    assert off[off.index("--setting-sources") + 1] == "project,local"
+    assert lean[-len(full[full.index("--disallowedTools") :]) :] == full[full.index("--disallowedTools") :]

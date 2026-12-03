@@ -4,7 +4,11 @@ The verdict is decided here, in code, not by the model:
   REQUEST_CHANGES if any new `important` finding, any previous `important`
   finding still unresolved, or a test failure the PR caused (or, when
   block_on_tests_not_run is on, tests that could not run).
-  APPROVE otherwise, with nits and pre-existing issues left as comments."""
+  APPROVE otherwise, with nits and pre-existing issues left as comments.
+
+An `important` finding marked `advisory` (judged real but an edge case) or
+`waived` (the author answered it, or a re-review found it on code they didn't
+touch) is posted as "should fix" and never blocks."""
 
 from __future__ import annotations
 
@@ -30,7 +34,7 @@ def decide(
 ) -> Verdict:
     blocking: list[str] = []
     for f in output.get("findings", []):
-        if f["severity"] in blocking_severities:
+        if f["severity"] in blocking_severities and not _soft(f):
             blocking.append(f"{_where(f)}: {f['summary']}")
     for p in output.get("previous_findings", []) or []:
         i = p.get("id")
@@ -39,6 +43,7 @@ def decide(
             and isinstance(i, int)
             and 0 <= i < len(previous)
             and previous[i]["severity"] in blocking_severities
+            and not _soft(previous[i])
         ):
             blocking.append(f"still open from last review - {_where(previous[i])}: {previous[i]['summary']}")
     tests = output.get("tests", {})
@@ -57,13 +62,20 @@ def decide(
     return Verdict(APPROVE if not blocking else REQUEST_CHANGES, blocking)
 
 
+def _soft(f: dict) -> bool:
+    return bool(f.get("advisory") or f.get("waived"))
+
+
 def _where(f: dict) -> str:
     return f"`{f['file']}:{f['line']}`" if f.get("line") else f"`{f['file']}`"
 
 
 def _comment_body(f: dict) -> str:
     label = {"important": "**Blocking:**", "pre_existing": "**Pre-existing (not from this PR):**", "nit": "**nit:**"}
-    body = f"{label.get(f['severity'], '')} {f['summary']}".strip()
+    tag = label.get(f["severity"], "")
+    if f["severity"] == "important" and _soft(f):
+        tag = "**Should fix (doesn't block):**"
+    body = f"{tag} {f['summary']}".strip()
     source = (f.get("source") or "").split(":")[-1]
     if source and source != "code-review":
         body += f" _({source})_"
@@ -95,7 +107,7 @@ def build_payload(
     to COMMENT by config."""
     inline, elsewhere, quiet = [], [], []
     for f in output.get("findings", []):
-        if min_comment_severity == "important" and f["severity"] != "important":
+        if min_comment_severity == "important" and (f["severity"] != "important" or _soft(f)):
             continue
         if f.get("demoted"):
             quiet.append(f)
@@ -120,8 +132,11 @@ def build_payload(
             i = p.get("id")
             if not isinstance(i, int) or not 0 <= i < len(previous):
                 continue
-            mark = "✅" if p.get("resolved") else "❌"
+            waived = not p.get("resolved") and previous[i].get("waived")
+            mark = "✅" if p.get("resolved") else ("💬" if waived else "❌")
             note = f" ({p['note']})" if p.get("note") else ""
+            if waived:
+                note += f" (not blocking: {previous[i]['waived']})"
             rows.append(f"- {mark} {_where(previous[i])}: {previous[i]['summary']}{note}")
         if rows:
             parts.append("**Since the last review:**\n" + "\n".join(rows))

@@ -419,7 +419,13 @@ def test_python_orchestrated_review_posts_from_agent_results(world, tmp_path):
     straight from the stream, merges, writes the summary and posts."""
     world.write_config('[tests]\nmode = "off"\n', orchestrator="python")
     sha = world.open_pr(7)
-    world.respond(7, {"agent_results": {"code-review": fenced([{k: v for k, v in BUG.items() if k != "source"}])}})
+    world.respond(
+        7,
+        {
+            "agent_results": {"code-review": fenced([{k: v for k, v in BUG.items() if k != "source"}])},
+            "structured": {"verifier": {"verdicts": [{"id": 0, "verdict": "confirmed"}]}},
+        },
+    )
 
     assert once(world) == 0
 
@@ -428,6 +434,28 @@ def test_python_orchestrated_review_posts_from_agent_results(world, tmp_path):
     assert p["event"] == "REQUEST_CHANGES" and p["commit_id"] == sha
     assert "a is wrong" in p["comments"][0]["body"]
     assert "1 issue to fix before merging" in p["body"]  # Python's summary
-    [call] = world.claude_calls()  # only the launcher: no orchestrator, no verifier
-    assert 'skill="code-review"' in call["argv"][call["argv"].index("-p") + 1]
-    assert "--json-schema" not in call["argv"]
+    launcher, verifier = world.claude_calls()  # no orchestrator session
+    assert 'skill="code-review"' in launcher["argv"][launcher["argv"].index("-p") + 1]
+    assert "--json-schema" not in launcher["argv"]
+    assert "--json-schema" in verifier["argv"]  # balanced: the blocker was weighed
+
+
+def test_edge_case_findings_are_posted_but_approve(world, tmp_path):
+    """Balanced strictness: a real but unlikely problem is "should fix", not a blocker."""
+    world.write_config('[tests]\nmode = "off"\n', orchestrator="python")
+    world.open_pr(7)
+    world.respond(
+        7,
+        {
+            "agent_results": {"code-review": fenced([{k: v for k, v in BUG.items() if k != "source"}])},
+            "structured": {"verifier": {"verdicts": [{"id": 0, "verdict": "should_fix"}]}},
+        },
+    )
+
+    assert once(world) == 0
+
+    [post] = world.posted()
+    p = post["payload"]
+    assert p["event"] == "APPROVE"
+    assert "Should fix (doesn't block)" in p["comments"][0]["body"]
+    assert "No blocking issues found (1 worth fixing that doesn't block)" in p["body"]

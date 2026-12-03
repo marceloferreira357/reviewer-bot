@@ -95,9 +95,13 @@ class FakeSessions:
         self.calls: list[dict] = []
         self.lock = threading.Lock()
 
-    def __call__(self, cfg, prompt, cwd, *, schema=None, model="", effort="", agent="", on_activity=None, **_):
+    def __call__(
+        self, cfg, prompt, cwd, *, schema=None, model="", effort="", agent="", on_activity=None, lean=False, **_
+    ):
         with self.lock:
-            self.calls.append({"prompt": prompt, "model": model, "effort": effort, "agent": agent, "schema": schema})
+            self.calls.append(
+                {"prompt": prompt, "model": model, "effort": effort, "agent": agent, "schema": schema, "lean": lean}
+            )
         final = {"total_cost_usd": 0.1, "session_id": f"s-{agent or 'launcher'}", "modelUsage": {}}
         if agent == "verifier":
             return Session({**final, "structured_output": self.verdicts}, {}, 1.0)
@@ -132,7 +136,7 @@ def test_python_runs_each_agent_and_merges_without_an_orchestrator_session(tmp_p
             "review-agents:specialists": fence([F(file="b.ts", summary="[docs] stale README row")]),
         }
     )
-    res = orchestrator(tmp_path, fake).run(job(no_tests_reason="docs only"))
+    res = orchestrator(tmp_path, fake).run(job(no_tests_reason="docs only", strictness="strict"))
     out = res.output
     assert out["skills_run"] == ["code-review", "review-agents:specialists"]
     assert [f["source"] for f in out["findings"]] == ["code-review", "review-agents:specialists"]
@@ -172,7 +176,7 @@ def test_only_untrusted_important_findings_are_verified(tmp_path):
             ]
         },
     )
-    out = orchestrator(tmp_path, fake).run(job(no_tests_reason="x")).output
+    out = orchestrator(tmp_path, fake).run(job(no_tests_reason="x", strictness="strict")).output
     got = {f["file"]: f["severity"] for f in out["findings"]}
     assert got == {"a.ts": "important", "x.ts": "important", "z.ts": "nit"}
     verify = next(c for c in fake.calls if c["agent"] == "verifier")
@@ -237,7 +241,46 @@ def test_cost_is_recorded_per_agent(tmp_path):
 
 
 def test_verifier_is_told_rules_need_no_incident(tmp_path):
-    assert "a rule needs no incident to count" in o.VERIFY
+    assert "a rule needs no incident to count" in o.BARS["strict"]["rules"]
+
+
+def test_balanced_weighs_every_blocker_and_edge_cases_dont_block(tmp_path):
+    fake = FakeSessions(
+        {
+            "code-review": fence([F(severity="important", summary="Refund posts twice on the normal path")]),
+            "review-agents:specialists": fence(
+                [F(file="x.ts", severity="important", summary="Two signups racing under the lock skip the ledger")]
+            ),
+        },
+        verdicts={"verdicts": [{"id": 0, "verdict": "confirmed"}, {"id": 1, "verdict": "should_fix"}]},
+    )
+    out = orchestrator(tmp_path, fake).run(job(no_tests_reason="x")).output
+    verify = next(c for c in fake.calls if c["agent"] == "verifier")
+    assert "Refund posts twice" in verify["prompt"]  # code-review isn't exempt any more
+    assert "likely to happen in normal use" in verify["prompt"]
+    by_file = {f["file"]: f for f in out["findings"]}
+    assert not by_file["a.ts"].get("advisory") and by_file["x.ts"]["advisory"] is True
+    assert out["summary"].startswith("1 issue to fix before merging (1 worth fixing that doesn't block)")
+
+
+def test_lenient_bar_names_only_serious_harm(tmp_path):
+    fake = FakeSessions(
+        {"code-review": fence([F(severity="important")]), "review-agents:specialists": fence([])},
+        verdicts={"verdicts": [{"id": 0, "verdict": "should_fix"}]},
+    )
+    out = orchestrator(tmp_path, fake).run(job(no_tests_reason="x", strictness="lenient")).output
+    verify = next(c for c in fake.calls if c["agent"] == "verifier")
+    assert "security hole, lost or corrupted data" in verify["prompt"]
+    assert out["summary"].startswith("No blocking issues found (1 worth fixing that doesn't block)")
+
+
+def test_strict_ignores_should_fix(tmp_path):
+    fake = FakeSessions(
+        {"code-review": fence([]), "review-agents:specialists": fence([F(severity="important")])},
+        verdicts={"verdicts": [{"id": 0, "verdict": "should_fix"}]},
+    )
+    out = orchestrator(tmp_path, fake).run(job(no_tests_reason="x", strictness="strict")).output
+    assert not out["findings"][0].get("advisory")
 
 
 def test_overall_test_status_is_decided_from_the_suites():
@@ -257,3 +300,14 @@ def test_overall_test_status_is_decided_from_the_suites():
     t["suites"][1]["failures_caused_by_pr"] = True
     assert o.overall_tests(t)["status"] == "failed"
     assert o.overall_tests({"status": "x", "suites": [{"kind": "e2e", "status": "not_run"}]})["status"] == "not_run"
+
+
+def test_only_the_code_review_launcher_loads_project_settings(tmp_path):
+    fake = FakeSessions(
+        {"code-review": fence([]), "review-agents:specialists": fence([F(severity="important")])},
+        verdicts={"verdicts": [{"id": 0, "verdict": "confirmed"}]},
+    )
+    orchestrator(tmp_path, fake).run(job(no_tests_reason="x"))
+    lean = {c["agent"] or "launcher": c["lean"] for c in fake.calls}
+    assert lean == {"launcher": False, "review-agents:specialists": True, "verifier": True}
+    assert next(c for c in fake.calls if c["agent"] == "verifier")["model"] == "sonnet"

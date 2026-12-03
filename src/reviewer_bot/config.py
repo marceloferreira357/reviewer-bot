@@ -201,13 +201,20 @@ class ClaudeConfig:
     setting_sources: str = "project,local"
     # Keep Claude's auto-memory (your personal notes) out of review sessions.
     disable_auto_memory: bool = True
+    # Agents Python runs itself (specialists, security, tests, verifier,
+    # follow-up…) start without project settings and with only these tools:
+    # each session's fixed context drops from ~45k tokens to ~7k (a repo's
+    # CLAUDE.md alone can be 20k+). They read CLAUDE.md when they need it.
+    # code-review (through the launcher) still loads project settings.
+    lean_agents: bool = True
+    agent_tools: list[str] = field(default_factory=lambda: ["Read", "Grep", "Glob", "Bash"])
     # Who runs the agents. "python": each agent is its own session, started and
     # merged by Python (cheapest). "claude": one orchestrator session does it.
     orchestrator: str = "python"
     # Important findings from agents not listed here are checked by a verifier
     # session before they can block a PR. Empty model = `model`.
     trusted_agents: list[str] = field(default_factory=lambda: ["code-review"])
-    verify_model: str = ""
+    verify_model: str = "sonnet"
     verify_effort: str = "medium"
     # A high-risk PR (migrations, auth, money…) gets at least this effort, even
     # when its size tier says less. "" = no bump.
@@ -237,12 +244,24 @@ class LearningConfig:
     team_memory: bool = True
 
 
+STRICTNESS = ("strict", "balanced", "lenient")
+
+
 @dataclass
 class VerdictConfig:
     # Finding severities that make the bot request changes.
     blocking_severities: list[str] = field(default_factory=lambda: ["important"])
     # A test suite the PR broke requests changes.
     block_on_test_failures: bool = True
+    # How high the bar to block a PR is:
+    # - strict: every important finding blocks (the bot's original behaviour);
+    # - balanced: only problems likely to hit real users block. Real but rare
+    #   edge cases and hardening become "should fix" comments that don't block;
+    #   a re-review doesn't add new blockers on code the author didn't touch since;
+    #   and a finding the author answered ("by design") or resolved stops blocking;
+    # - lenient: like balanced, but only security holes, data loss, money errors
+    #   and a broken main flow block.
+    strictness: str = "balanced"
 
 
 @dataclass
@@ -476,6 +495,10 @@ def validate(cfg: Config) -> None:
     need(
         all(x in ("important", "pre_existing", "nit") for x in cfg.verdict.blocking_severities),
         "verdict.blocking_severities must be from important, pre_existing, nit",
+    )
+    need(
+        cfg.verdict.strictness in STRICTNESS,
+        f"verdict.strictness must be one of {', '.join(STRICTNESS)}",
     )
     need(cfg.ui.theme in THEME_NAMES, f"ui.theme must be one of {THEME_NAMES}")
     need(s.order in ("risk", "oldest", "newest"), 'schedule.order must be "risk", "oldest" or "newest"')

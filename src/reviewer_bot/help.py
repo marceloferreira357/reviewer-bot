@@ -295,6 +295,7 @@ Three layers. Use the first one that's enough.
 
 ```toml
 [verdict]
+strictness = "balanced"   # strict · balanced · lenient
 blocking_severities = ["important"]
 block_on_test_failures = true
 

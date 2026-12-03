@@ -250,9 +250,15 @@ def build_command(
     schema: dict | object | None = _DEFAULT,
     model: str = "",
     effort: str = "",
+    lean: bool = False,
 ) -> list[str]:
     """`schema` defaults to the full review schema (the single-session orchestrator);
-    None asks for plain text. `model` overrides [claude] model for this session."""
+    None asks for plain text. `model` overrides [claude] model for this session.
+    `lean` (an agent Python runs itself, with [claude] lean_agents on): no
+    project settings (CLAUDE.md, rules, skill list, hooks) and only the tools
+    in agent_tools, which cuts each session's fixed context from ~45k tokens
+    to ~7k. The agent is told to read CLAUDE.md itself when it needs it."""
+    lean = lean and cfg.lean_agents
     cmd = [*compat.command(cfg.bin), "-p", prompt, "--output-format", "stream-json", "--verbose"]
     schema = REVIEW_SCHEMA if schema is _DEFAULT else schema
     if schema is not None:
@@ -268,7 +274,11 @@ def build_command(
         cmd += ["--fallback-model", cfg.fallback_model]
     if cfg.max_budget_usd > 0:
         cmd += ["--max-budget-usd", str(cfg.max_budget_usd)]
-    if cfg.setting_sources:
+    if lean:
+        cmd += ["--setting-sources", ""]
+        if cfg.agent_tools:
+            cmd += ["--tools", ",".join(cfg.agent_tools)]
+    elif cfg.setting_sources:
         cmd += ["--setting-sources", cfg.setting_sources]
     if cfg.strict_mcp:
         cmd += ["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
@@ -430,6 +440,7 @@ def run_session(
     effort: str = "",
     on_activity: Callable[[Activity], None] | None = None,
     agent: str = "",
+    lean: bool = False,
 ) -> Session:
     """Run one headless session to its result event. `agent` names every
     activity line of a session that *is* one agent (not an orchestrator)."""
@@ -437,7 +448,7 @@ def run_session(
     skill_results: dict[str, str] = {}
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
         proc = subprocess.Popen(
-            build_command(cfg, prompt, plugin_dirs, schema=schema, model=model, effort=effort),
+            build_command(cfg, prompt, plugin_dirs, schema=schema, model=model, effort=effort, lean=lean),
             cwd=cwd,
             env=session_env(cfg),
             stdin=subprocess.DEVNULL,

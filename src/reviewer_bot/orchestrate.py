@@ -62,6 +62,7 @@ class Job:
     prev_sha: str | None = None
     previous: list[dict] = field(default_factory=list)
     no_tests_reason: str = ""
+    strictness: str = "balanced"  # [verdict] strictness: what it takes to block
 
 
 # ------------------------------------------------------------ skill files
@@ -107,6 +108,8 @@ You are the `{agent}` agent in a review of GitHub pull request {url}
 Title: {title} · author: {author} · base branch: {base_ref} · head commit: {sha}
 Your working directory is a checkout of that head commit; origin/{base_ref} is fetched.
 Do NOT post anything to GitHub, push, commit, or edit tracked files.
+The repo's conventions are in CLAUDE.md files and .claude/rules/ (if any): they are not loaded for you,
+so read the parts that matter for this diff (grep them) rather than whole files.
 """
 
 AGENT = (
@@ -137,15 +140,43 @@ VERIFY = (
     + """
 Other review agents reported these findings as important. Check each one against the code in this
 checkout, reading only what you need. Return a verdict per id:
-- confirmed: the code really does this and it causes the stated harm,
-- downgrade: real, but no concrete incident path (it becomes a nit),
+- confirmed: {confirmed}
+- should_fix: {should_fix}
+- downgrade: real, but minor: no concrete harm (it becomes a nit).
 - reject: wrong, already handled, or not caused by this PR.
-A finding that says the code breaks a stated team rule or convention is confirmed whenever the code
-really does what the finding says: a rule needs no incident to count. Don't downgrade it.
-
+{rules}
 {findings}
 """
 )
+
+# What it takes to block a PR, per [verdict] strictness. Only `confirmed` blocks.
+BARS = {
+    "strict": {
+        "confirmed": "the code really does this and it causes the stated harm.",
+        "should_fix": "not used at this strictness; pick confirmed or downgrade.",
+        "rules": "A finding that says the code breaks a stated team rule or convention is confirmed whenever\n"
+        "the code really does what the finding says: a rule needs no incident to count.\n",
+    },
+    "balanced": {
+        "confirmed": "real, AND likely to happen in normal use (a common input, the usual flow, realistic\n"
+        "  data or traffic), AND the harm is real: wrong or lost data, money wrong, a crash, a broken page\n"
+        "  or flow, a security hole. This blocks the merge, so be sure.",
+        "should_fix": "real and worth fixing, but it needs an unusual sequence of events (two requests\n"
+        "  racing, a retry after a partial failure, a config that is normally set, a rare input), or it is\n"
+        "  hardening rather than a bug in the normal path. It is posted as a comment and doesn't block.",
+        "rules": "A finding that says the code breaks a stated team rule or convention is confirmed when the\n"
+        "code really does what the finding says.\n"
+        "When unsure between confirmed and should_fix, pick should_fix: people still read it.\n",
+    },
+    "lenient": {
+        "confirmed": "real, likely to happen, AND one of: a security hole, lost or corrupted data, money\n"
+        "  calculated or charged wrongly, or the main flow of the feature broken for users. This blocks\n"
+        "  the merge, so be sure.",
+        "should_fix": "real and worth fixing, but not one of those, or only in an unusual case. It is\n"
+        "  posted as a comment and doesn't block.",
+        "rules": "When unsure between confirmed and should_fix, pick should_fix: people still read it.\n",
+    },
+}
 
 VERIFY_SCHEMA = {
     "type": "object",
@@ -156,7 +187,7 @@ VERIFY_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "id": {"type": "integer"},
-                    "verdict": {"type": "string", "enum": ["confirmed", "downgrade", "reject"]},
+                    "verdict": {"type": "string", "enum": ["confirmed", "should_fix", "downgrade", "reject"]},
                     "reason": {"type": "string"},
                 },
                 "required": ["id", "verdict"],
@@ -297,13 +328,21 @@ def overall_tests(tests: dict) -> dict:
     return out
 
 
+def blocks_not(f: dict) -> bool:
+    """An important finding that is posted but doesn't block: judged an edge
+    case ("should fix"), or waived because the author answered it."""
+    return bool(f.get("advisory") or f.get("waived"))
+
+
 def summary(findings: list[dict], tests: dict) -> str:
-    n = {s: sum(1 for f in findings if f["severity"] == s) for s in SEVERITIES}
+    n = {s: sum(1 for f in findings if f["severity"] == s and not blocks_not(f)) for s in SEVERITIES}
+    should = sum(1 for f in findings if f["severity"] == "important" and blocks_not(f))
     if n["important"]:
         head = f"{n['important']} issue{'s' if n['important'] != 1 else ''} to fix before merging"
     else:
         head = "No blocking issues found"
     rest = [
+        f"{should} worth fixing that {'don' if should != 1 else 'doesn'}'t block" if should else "",
         f"{n['nit']} smaller suggestion{'s' if n['nit'] != 1 else ''}" if n["nit"] else "",
         f"{n['pre_existing']} pre-existing issue{'s' if n['pre_existing'] != 1 else ''} nearby"
         if n["pre_existing"]
@@ -342,7 +381,7 @@ class Orchestrator:
         prompt = AGENT.format(
             agent=a.short, notes=f"\nNotes:\n{job.notes}\n" if job.notes else "", args=a.args, body=a.body, **_hdr(job)
         )
-        s = self._run(prompt, schema=None, model=a.model, effort=a.effort, agent=a.name)
+        s = self._run(prompt, schema=None, model=a.model, effort=a.effort, agent=a.name, lean=True)
         self.agent_costs[a.short] = round(s.cost, 4)
         text = str(s.final.get("result") or "")
         self.on_activity(Activity("done", f"{agent_result_summary(text)} · ${s.cost:.2f}", a.name))
@@ -392,11 +431,12 @@ class Orchestrator:
                 findings += normalize(parsed, a.name, self.cwd)
 
         findings = merge(findings)
+        if job.previous:
+            # Re-reported old problems are tracked through previous_findings, not
+            # twice; dropped before the verifier so it doesn't pay to weigh them.
+            findings = [f for f in findings if not any(same_problem(f, p) for p in job.previous)]
         findings = self._verify(job, findings)
         previous_findings = self._followup(job)
-        if job.previous:
-            # Re-reported old problems are tracked through previous_findings, not twice.
-            findings = [f for f in findings if not any(same_problem(f, p) for p in job.previous)]
 
         if job.no_tests_reason:
             tests = {"status": "not_run", "details": job.no_tests_reason, "suites": [], "planned": False}
@@ -421,24 +461,30 @@ class Orchestrator:
         )
 
     def _verify(self, job: Job, findings: list[dict]) -> list[dict]:
-        trusted = {t.split(":")[-1] for t in self.cfg.trusted_agents}
+        # Strict trusts agents that verify their own work. Otherwise every
+        # blocker is weighed: is it real AND likely enough to hold up a merge?
+        strict = job.strictness == "strict"
+        trusted = {t.split(":")[-1] for t in self.cfg.trusted_agents} if strict else set()
         todo = [f for f in findings if f["severity"] == "important" and f["source"].split(":")[-1] not in trusted]
         if not todo:
             return findings
         self.on_activity(Activity("skill", f"verifier · {len(todo)} important finding(s)", "verifier"))
         s = self._run(
-            VERIFY.format(agent="verifier", findings=_listing(todo), **_hdr(job)),
+            VERIFY.format(
+                agent="verifier", findings=_listing(todo), **BARS.get(job.strictness, BARS["balanced"]), **_hdr(job)
+            ),
             schema=VERIFY_SCHEMA,
             model=self.cfg.verify_model,
             effort=self.cfg.verify_effort,
             agent="verifier",
+            lean=True,
         )
         self.agent_costs["verifier"] = round(s.cost, 4)
         out = s.final.get("structured_output")
         if s.final.get("is_error") or not isinstance(out, dict):
             raise ClaudeError(f"the verifier returned no verdicts ({s.final.get('subtype')})")
         verdicts = {v.get("id"): v for v in out.get("verdicts", []) if isinstance(v, dict)}
-        dropped = 0
+        dropped = advisory = 0
         for i, f in enumerate(todo):
             v = verdicts.get(i, {}).get("verdict", "confirmed")
             if v == "reject":
@@ -446,7 +492,13 @@ class Orchestrator:
                 dropped += 1
             elif v == "downgrade":
                 f["severity"] = "nit"
-        self.on_activity(Activity("done", f"{len(todo) - dropped} kept · {dropped} dropped", "verifier"))
+            elif v == "should_fix" and not strict:
+                f["advisory"] = True
+                advisory += 1
+        blocking = sum(1 for f in todo if f["severity"] == "important" and not f.get("advisory"))
+        self.on_activity(
+            Activity("done", f"{blocking} blocking · {advisory} should fix · {dropped} dropped", "verifier")
+        )
         return [f for f in findings if f["severity"] != "_drop"]
 
     def _followup(self, job: Job) -> list[dict] | None:
@@ -458,6 +510,7 @@ class Orchestrator:
             schema=FOLLOWUP_SCHEMA,
             model=self.cfg.followup_model,
             agent="follow-up",
+            lean=True,
         )
         self.agent_costs["follow-up"] = round(s.cost, 4)
         out = s.final.get("structured_output")
