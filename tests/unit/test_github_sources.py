@@ -59,12 +59,12 @@ def node(n, requested):
 
 
 def test_re_requested_reviews_are_found_even_though_search_misses_them():
-    # #5478: you requested changes, the author pushed and re-requested you.
-    gh = Recording({}, graphql_nodes=[node(5478, ["sam", "me"]), node(5477, ["sam"]), None])
+    # #42: you requested changes, the author pushed and re-requested you.
+    gh = Recording({}, graphql_nodes=[node(42, ["sam", "me"]), node(41, ["sam"]), None])
     got = gh.review_requested(["direct"])
-    assert [(p["number"], p["source"], p["author"]) for p in got] == [(5478, "direct", "alex")]
+    assert [(p["number"], p["source"], p["author"]) for p in got] == [(42, "direct", "alex")]
 
 
 def test_direct_search_and_re_request_are_deduplicated():
-    gh = Recording({"user-review-requested:@me": [pr(5478)]}, graphql_nodes=[node(5478, ["me"])])
+    gh = Recording({"user-review-requested:@me": [pr(42)]}, graphql_nodes=[node(42, ["me"])])
     assert len(gh.review_requested(["direct"])) == 1
